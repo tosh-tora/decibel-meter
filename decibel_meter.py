@@ -41,6 +41,8 @@ DISP_RISE_HZ  = 12.5          # audience level refresh rate while rising (Hz)
 DISP_FALL_HZ  = 5.0           # audience level refresh rate while falling (Hz)
 LADDER_RISE_HZ = 20.0         # ladder marker target refresh rate while rising (Hz)
 LADDER_FALL_HZ = 12.5          # ladder marker target refresh rate while falling (Hz)
+LADDER_FALL_SMOOTH = 0.15     # marker interpolation factor while falling
+LADDER_RISE_DB_PER_SEC = 360.0  # maximum marker rise speed (dB/s)
 UPDATE_FLASH_SEC = 0.8        # 最大/最小 更新フラッシュの表示秒数
 HISTORY_MAX   = int(HISTORY_SEC * UPDATE_HZ)
 RAW_BUF_MAX   = int(3 * UPDATE_HZ)   # 3 s window for calibration snapshot
@@ -163,6 +165,7 @@ class State:
         # UI misc
         self.aud_mode       = "kids"   # audience view mode: "kids" (大人・子ども) | "adult" (大人)
         self.ladder_pos     = 0.0      # smoothed marker dB on the noise ladder (render thread only)
+        self._ladder_update_t = time.monotonic()
         self.fullscreen     = False
         self.show_overlay   = False    # Tab: operator overlay on audience view
         self.status_msg     = ""       # one-line status for operator panel
@@ -1013,8 +1016,16 @@ def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl, marker_spl):
             surf.blit(vs, nrect)
             pygame.draw.line(surf, col, (rx + 3, yv), (lad_x, yv), 1)
 
-    # current-level marker: smoothed at render rate (30 fps)
-    state.ladder_pos += (marker_spl - state.ladder_pos) * 0.15
+    # Move upward at a bounded speed to avoid snapping on large level changes.
+    marker_delta = marker_spl - state.ladder_pos
+    if marker_delta > 0:
+        now = time.monotonic()
+        dt = min(now - state._ladder_update_t, 1.0 / 30.0)
+        state._ladder_update_t = now
+        state.ladder_pos += min(marker_delta, LADDER_RISE_DB_PER_SEC * dt)
+    else:
+        state._ladder_update_t = time.monotonic()
+        state.ladder_pos += marker_delta * LADDER_FALL_SMOOTH
     my  = ty(state.ladder_pos)
     mcol = (255, 250, 200)
     if state.nf_frozen:

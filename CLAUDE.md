@@ -54,7 +54,9 @@ noise_setup → noise_measure → main
 | `HISTORY_SEC` | 60 | グラフ表示秒数 |
 | `UPDATE_HZ` | 12.5 | グラフ更新レート |
 | `DISP_RISE_HZ` / `DISP_FALL_HZ` | 20.0 / 4.0 | 観客画面の数字更新レート（上昇時 / 下降時。上昇時はインターバル内の最大値） |
-| `LADDER_RISE_HZ` / `LADDER_FALL_HZ` | 18.0 / 3.5 | はしごマーカーの独立した目標値更新レート（上昇時 / 下降時） |
+| `LADDER_RISE_HZ` / `LADDER_FALL_HZ` | 20.0 / 12.5 | はしごマーカーの独立した目標値更新レート（上昇時 / 下降時） |
+| `LADDER_RISE_DB_PER_SEC` | 360.0 | はしごマーカーの上昇速度上限 dB/s |
+| `LADDER_FALL_SMOOTH` | 0.15 | はしごマーカーの下降時補間係数 |
 | `UPDATE_FLASH_SEC` | 0.8 | kids メーターの最大/最小 更新フラッシュの表示秒数 |
 | `DB_MIN/MAX` | 20/130 | グラフ Y 軸範囲 |
 | `GRID_DBS` | [30,50,70,90,110,130] | グラフ水平グリッド |
@@ -88,7 +90,7 @@ noise_setup → noise_measure → main
 - **セッション統計**: `State.spl_max / spl_min / spl_sum / spl_count` に蓄積。adult モードのみ左端の列に最大（上）・最小（下）を表示（kids はメーターに統合）。`R` キーで `history.clear()` と同時にリセット。最大/最小が更新された時刻は `State.spl_max_t / spl_min_t`（`time.time()`）に記録し、kids メーターの更新フラッシュに使用
   - **サンプリング**: `spl_max/min` は表示値（`disp_spl`）と同じ `val_now` を**毎コールバック**で追跡（履歴サンプリング間隔だと隙間の瞬間ピークを取りこぼし「表示値 > max」が起きるため）。`spl_sum/count`（平均用）は履歴レート（`UPDATE_HZ`）で蓄積
 - **最大/最小 更新フラッシュ（kids のみ）**: 値が更新されてから `UPDATE_FLASH_SEC` 秒間、数字の周りに値の色（`db_color_smooth`）で広がりながら消えるリング＋淡いハイライトを描画。音を出すたびに最大/最小が伸びたことが観客に伝わる
-- **表示スロットル**: `DISP_RISE_HZ` / `DISP_FALL_HZ` で `disp_spl` を上昇・下降別に更新。上昇ピークは `_disp_peak` で保持。はしごマーカーの目標値は `LADDER_RISE_HZ` / `LADDER_FALL_HZ` と独立したピーク・タイマーで更新し、`ladder_pos` が描画レートで滑らかに追従する
+- **表示スロットル**: `DISP_RISE_HZ` / `DISP_FALL_HZ` で `disp_spl` を上昇・下降別に更新。上昇ピークは `_disp_peak` で保持。はしごマーカーの目標値は `LADDER_RISE_HZ` / `LADDER_FALL_HZ` と独立したピーク・タイマーで更新し、`ladder_pos` は上昇時に `LADDER_RISE_DB_PER_SEC` で速度制限して素早く移動し、下降時は `LADDER_FALL_SMOOTH` で滑らかに戻す
 - **騒音レベルラベル**: `noise_label(disp_spl, mode)` で `NOISE_LABELS` からモード別のラベル/アイコンを選択し、`_draw_level_group()` で大型イラスト（adult: 高さ `top_h*0.5`、kids: `top_h*0.45`）+ キャプションを縦積み表示。アイコンは `icons/` の白ピクトグラム（基本 128×128、`jet.png` のみ横長）を `_get_icon(file, height, max_w)` で高さ×最大幅の枠に収めてキャッシュ読込し `BLEND_RGBA_MULT` で `db_color_smooth` にティント。キャプションは列幅を超える場合のみ縮小。画像がなければテキストのみ。`nf_frozen` 時は数字と同様に減光
 - **はしご型たとえメーター（kids のみ）**: `draw_noise_ladder(surf, state, rect, spl, marker_spl)`。`rect` はウィンドウ縦いっぱいの幅広列。内部は左列（幅42%）＝最大/最小の数値ラベル、右側＝アイコン列＋dB目盛り。`NOISE_LABELS` 全7段の子どもアイコンを dB リニア軸（`DB_MIN`〜`DB_MAX`）上に縦積みし、アイコン・目盛り・ラベルのフォントは `rect` 高さ `h` に比例（縦を大きく取るほど大きく＝遠方視認性）。アクティブ段は `db_color_smooth` ティント+1.3倍、非アクティブ段は中明度グレー `(150,150,150)`（暗くしすぎない）。現在レベルのマーカーは独立して更新された `marker_spl` を目標に、`State.ladder_pos` で描画レート平滑追従。セッション `spl_min`〜`spl_max` を半透明レンジ帯＋上下端キャップ線＋左列の「最大／最小」数値ラベル（`db_color_smooth` 着色）で統合表示し、ダイナミクスレンジを可視化
 
