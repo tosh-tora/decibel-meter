@@ -1461,13 +1461,18 @@ def handle_key(event, state: State, audio: AudioEngine):
 
 
 def _reset_calib(state: State):
-    state.screen      = "calib_step1"
-    state.calib_pts   = []
+    state.calib_pts = []
     state.confirm_calib = None
-    state.input_str   = ""
-    state.calib       = None
-    state.nf_floor    = None
-    state.nf_frozen   = False
+    state.input_str = ""
+    state.calib = None
+    state.nf_floor = None
+    state.nf_frozen = False
+    state.status_msg = ""
+    if state.calibrations:
+        state.calib_cursor = min(state.calib_cursor, len(state.calibrations) - 1)
+        state.screen = "calib_select"
+    else:
+        state.screen = "calib_name"
 
 
 def _begin_calibration(state: State, name: str):
