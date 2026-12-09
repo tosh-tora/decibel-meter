@@ -1468,6 +1468,12 @@ def _reset_calib(state: State):
     state.nf_floor = None
     state.nf_frozen = False
     state.status_msg = ""
+    _goto_calib_entry(state)
+
+
+def _goto_calib_entry(state: State):
+    """保存済みプロファイルがあれば calib_select、なければ calib_name へ。"""
+    state.input_str = ""
     if state.calibrations:
         state.calib_cursor = min(state.calib_cursor, len(state.calibrations) - 1)
         state.screen = "calib_select"
@@ -1543,12 +1549,7 @@ def _open_selected_device(state: State, audio: AudioEngine):
         # 開けなければ落とさず選択画面に留まり、別デバイスを選べるようにする
         state.status_msg = f"入力デバイスを開けません: {e}"
         return
-    if state.calibrations:
-        state.calib_cursor = min(state.calib_cursor, len(state.calibrations) - 1)
-        state.screen = "calib_select"
-    else:
-        state.input_str = ""
-        state.screen = "calib_name"
+    _goto_calib_entry(state)
 
 
 def _start_nf_measure(state: State):
