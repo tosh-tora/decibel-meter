@@ -1328,7 +1328,11 @@ def handle_key(event, state: State, audio: AudioEngine):
             return True
 
         if key == pygame.K_r:
-            _reset_calib(state)
+            if scr == "startup":
+                _reset_calib(state)
+            else:
+                # 測定途中のやり直しは同じプロファイル名のまま step1 へ
+                _begin_calibration(state, state.calib_name)
             return True
 
         if key == pygame.K_d:
@@ -1373,7 +1377,7 @@ def handle_key(event, state: State, audio: AudioEngine):
                 state.screen = "noise_setup"
                 audio.start()
         elif key == pygame.K_r:
-            _reset_calib(state)
+            _begin_calibration(state, state.calib_name)
         return True
 
     elif scr == "noise_setup":
