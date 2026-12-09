@@ -753,7 +753,7 @@ def draw_operator(surf, state: State, fonts):
         calib_dev = calib.get("device")
         if calib_dev != state.device_label:
             src = calib_dev or "不明"
-            draw_text(surf, f"※ 別のデバイスで校正された値です（校正時: {src}）  [R] で再校正",
+            draw_text(surf, f"※ 別のデバイスで校正された値です（校正時: {src}）  [R] → [U] で再校正",
                       f_small, C_WARN, W // 2, y, anchor="midtop")
         y += 22
         # 校正時のローカット差は通常影響しない（純音で校正するため）ので参考表示に留める
@@ -773,7 +773,7 @@ def draw_operator(surf, state: State, fonts):
         y += 26
         line("[S]  スキップしてスタート", 40, y, C_DIM)
         y += 26
-        line("[R]  再キャリブレーション", 40, y, C_DIM)
+        line("[R]  キャリブレーション選択へ（[U] で再校正）", 40, y, C_DIM)
         y += 26
         line("[D]  入力デバイスを変更", 40, y, C_DIM)
 
@@ -841,7 +841,7 @@ def draw_operator(surf, state: State, fonts):
 
         line("[Enter / S] 保存して次へ（暗騒音測定）", 40, y, C_OK)
         y += 26
-        line("[R] やり直し", 40, y, C_DIM)
+        line("[R] 同じ名前で最初から測り直し", 40, y, C_DIM)
 
     elif scr == "noise_setup":
         draw_text(surf, "暗騒音 測定設定", f_title, C_ACCENT, 40, y)
@@ -883,7 +883,7 @@ def draw_operator(surf, state: State, fonts):
         y += 16
         line("[Enter] 測定開始", 40, y, C_OK);   y += 26
         line("[S] スキップ（ノイズゲートなし）", 40, y, C_DIM); y += 26
-        line("[R] キャリブレーションからやり直し", 40, y, C_DIM)
+        line("[R] キャリブレーション選択へ戻る", 40, y, C_DIM)
 
     elif scr == "noise_measure":
         draw_text(surf, "暗騒音 計測中", f_title, C_ACCENT, 40, y)
@@ -942,7 +942,7 @@ def draw_operator(surf, state: State, fonts):
         keys = [
             ("[SPACE] 開始 / 停止", C_TEXT),
             ("[N]  暗騒音再測定", C_DIM),
-            ("[R]  再キャリブレーション", C_DIM),
+            ("[R]  キャリブレーション選択へ", C_DIM),
             ("[F]  観客画面フルスクリーン切替", C_DIM),
             ("[Q / Esc]  終了", C_DIM),
         ]
