@@ -735,6 +735,8 @@ def draw_operator(surf, state: State, fonts):
         y += 68
         line("[Enter] 名前を確定して校正測定を開始   [Backspace] 1文字削除",
              40, y, C_OK)
+        back = "キャリブレーション選択" if state.calibrations else "入力デバイス選択"
+        line(f"[Esc] {back}に戻る", 40, y + 28, C_DIM)
 
     # ── Calibration screens ──────────────────────────────────
     elif scr == "startup":
@@ -1219,7 +1221,8 @@ def handle_key(event, state: State, audio: AudioEngine):
     scr = state.screen
 
     # ── Global keys ──────────────────────────────────────────
-    if key in (pygame.K_q, pygame.K_ESCAPE):
+    # 名前入力中は Q を文字として、Esc を「戻る」として扱う
+    if key in (pygame.K_q, pygame.K_ESCAPE) and scr != "calib_name":
         return False   # signal quit
 
     # ── Input device select ──────────────────────────────────
@@ -1266,7 +1269,16 @@ def handle_key(event, state: State, audio: AudioEngine):
 
     # ── New calibration name input ───────────────────────────
     if scr == "calib_name":
-        if key == pygame.K_BACKSPACE:
+        if key == pygame.K_ESCAPE:
+            state.input_str = ""
+            state.status_msg = ""
+            if state.calibrations:
+                state.screen = "calib_select"
+            else:
+                audio.stop()
+                _rescan_devices(state)
+                state.screen = "device_select"
+        elif key == pygame.K_BACKSPACE:
             state.input_str = state.input_str[:-1]
         elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
             name = state.input_str.strip()
