@@ -1475,7 +1475,12 @@ def _goto_calib_entry(state: State):
     """保存済みプロファイルがあれば calib_select、なければ calib_name へ。"""
     state.input_str = ""
     if state.calibrations:
-        state.calib_cursor = min(state.calib_cursor, len(state.calibrations) - 1)
+        names = list(state.calibrations)
+        if state.calib_name in names:
+            # 直前に使っていた（新規作成した）プロファイルにカーソルを合わせる
+            state.calib_cursor = names.index(state.calib_name)
+        else:
+            state.calib_cursor = min(state.calib_cursor, len(names) - 1)
         state.screen = "calib_select"
     else:
         state.screen = "calib_name"
