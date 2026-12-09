@@ -80,13 +80,13 @@ ICON_DIR = Path(__file__).parent / "icons"
 
 NOISE_LABELS = [
     # (上限dB, 大人ラベル, 大人アイコン, 子どもラベル, 子どもアイコン)
-    (30,  "深夜の住宅地",           "residential.png",  "ひそひそごえ",               "whisper.png"),
-    (40,  "静かな図書館",           "library.png",      "しずかなおへや",             "library.png"),
-    (60,  "普通の会話",             "conversation.png", "はなしごえ",                 "conversation.png"),
-    (80,  "セミの鳴き声",           "cicada.png",       "せみのなきごえ",             "cicada.png"),
-    (100, "工事現場",               "construction.png", "こうじげんば",               "construction.png"),
-    (120, "自動車のクラクション",   "horn.png",         "きゅうきゅうしゃのサイレン", "ambulance.png"),
-    (999, "ジェット機エンジンの横", "jet.png",          "ひこうき",                   "jet.png"),
+    # 境界は GRID_DBS / DB_COLORS と同じ 20 dB 刻み（issue #22）。大人・子どもで同じカテゴリ
+    (30,  "ひそひそ声",   "whisper.png",      "ひそひそごえ",   "whisper.png"),
+    (50,  "静かな部屋",   "library.png",      "しずかなおへや", "library.png"),
+    (70,  "話し声",       "conversation.png", "はなしごえ",     "conversation.png"),
+    (90,  "セミの鳴き声", "cicada.png",       "せみのなきごえ", "cicada.png"),
+    (110, "工事現場",     "construction.png", "こうじげんば",   "construction.png"),
+    (999, "ジェット機",   "jet.png",          "ひこうき",       "jet.png"),
 ]
 
 
@@ -980,7 +980,7 @@ def _draw_level_group(surf, cx, top_h, icon_file, text, color, icon_h, cap_w, lb
 def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl):
     """はしご型たとえメーター（大人・子どもモード）。
 
-    NOISE_LABELS 全7段の小アイコンを dB リニア軸上に縦積みし、現在レベルの
+    NOISE_LABELS 全6段の小アイコンを dB リニア軸上に縦積みし、現在レベルの
     マーカーとセッション最大/最小（レンジ帯＋数値ラベル）を統合表示する。
     """
     x0, y0, w, h = rect
