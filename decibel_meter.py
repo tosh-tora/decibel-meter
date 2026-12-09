@@ -1254,7 +1254,7 @@ def handle_key(event, state: State, audio: AudioEngine):
             lowcut = state.calibrations[name].get("lowcut")
             if lowcut in LOWCUT_OPTIONS:
                 state.lowcut_hz = lowcut
-            _begin_calibration(state, name)
+            _begin_calibration(state, audio, name)
         elif key == pygame.K_n:
             state.input_str = ""
             state.screen = "calib_name"
@@ -1275,7 +1275,7 @@ def handle_key(event, state: State, audio: AudioEngine):
             elif name in state.calibrations:
                 state.status_msg = "同じ名前が既にあります。既存データの更新は [U] を選択してください"
             else:
-                _begin_calibration(state, name)
+                _begin_calibration(state, audio, name)
         elif event.unicode and event.unicode.isprintable() and len(state.input_str) < 48:
             state.input_str += event.unicode
         return True
@@ -1332,7 +1332,7 @@ def handle_key(event, state: State, audio: AudioEngine):
                 _reset_calib(state)
             else:
                 # 測定途中のやり直しは同じプロファイル名のまま step1 へ
-                _begin_calibration(state, state.calib_name)
+                _begin_calibration(state, audio, state.calib_name)
             return True
 
         if key == pygame.K_d:
@@ -1377,7 +1377,7 @@ def handle_key(event, state: State, audio: AudioEngine):
                 state.screen = "noise_setup"
                 audio.start()
         elif key == pygame.K_r:
-            _begin_calibration(state, state.calib_name)
+            _begin_calibration(state, audio, state.calib_name)
         return True
 
     elif scr == "noise_setup":
@@ -1490,7 +1490,17 @@ def _goto_calib_entry(state: State):
         state.screen = "calib_name"
 
 
-def _begin_calibration(state: State, name: str):
+def _begin_calibration(state: State, audio: AudioEngine, name: str):
+    # main の [R] などで入力が止まっていると raw_buf が更新されず、
+    # 停止前の古い値で校正してしまうため、ここで入力を再開する
+    if audio.stream is None:
+        try:
+            audio.start()
+        except Exception as e:
+            state.status_msg = f"入力デバイスを開けません: {e}"
+            return
+        with state.lock:
+            state.raw_buf.clear()
     state.calib_name = name
     state.calib = None
     state.calib_pts = []
