@@ -39,13 +39,16 @@ device_select
   │    └→ calib_name → calib_step1 → calib_step2 → calib_confirm (新規)
   └─ calib_name → calib_step1 → calib_step2 → calib_confirm (保存データなし)
        → noise_setup → noise_measure → main
+
+[R] (startup / noise_setup / main) → _reset_calib → calib_select（保存データなし: calib_name）
+[R] (calib_step1/2 / calib_confirm) → 同じプロファイル名で calib_step1 からやり直し
 ```
 
 - `device_select`: 起動時に必ず表示。`list_input_devices()` の一覧から ↑↓/クリックで選び、ASIO なら ←→ でチャンネル選択。Enter で `AudioEngine` を開いて calib_select（校正あり）/ calib_name（校正なし）へ。開けなければ `status_msg` にエラーを出して留まる。F5 で再スキャン（`_rescan_devices`）
-- `calib_select`: ↑↓で保存済みプロファイルを選択し、Enter で使用、U で更新測定、N で名前を付けて新規測定。プロファイルは名前をキーに管理
-- `calib_name`: 新規プロファイル名を入力して Enter で `calib_step1` へ
-- `startup`: 保存済み calibration を表示。Enter → `noise_setup`、S → `main`、R → `calib_step1`、D → `device_select`（calib_step1/2 でも D 可）。校正時のデバイス（`calibration.json` の `device`）が現在と違えば警告
-- `calib_step1/2`: 騒音計の参照値を入力。raw_buf の平均値を使って回帰
+- `calib_select`: ↑↓で保存済みプロファイルを選択し、Enter で使用、U で更新測定、N で名前を付けて新規測定、D で `device_select`。プロファイルは名前をキーに管理。入口への振り分けは `_goto_calib_entry`（使用中の `calib_name` にカーソルを合わせる）
+- `calib_name`: 新規プロファイル名を入力して Enter で `calib_step1` へ。Esc で calib_select（保存データなし: device_select）に戻る。この画面では Q/Esc は終了キーにならない
+- `startup`: 保存済み calibration を表示。Enter → `noise_setup`、S → `main`、R → `calib_select`（U で再校正）、D → `device_select`（calib_step1/2 でも D 可）。校正時のデバイス（`calibration.json` の `device`）が現在と違えば警告
+- `calib_step1/2`: 騒音計の参照値を入力。raw_buf の平均値を使って回帰。`_begin_calibration` は入力が止まっていれば `audio.start()` して `raw_buf` を捨ててから始める
 - `calib_confirm`: プレビュー確認後、現在の名前のプロファイルを `calibration.json` へ保存
 - `noise_setup`: ローカット（先頭行）と暗騒音測定パラメータ（duration / percentile / margin）の設定
 - `noise_measure`: 自動タイマー計測、完了で `main` へ遷移

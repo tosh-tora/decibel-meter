@@ -735,6 +735,8 @@ def draw_operator(surf, state: State, fonts):
         y += 68
         line("[Enter] 名前を確定して校正測定を開始   [Backspace] 1文字削除",
              40, y, C_OK)
+        back = "キャリブレーション選択" if state.calibrations else "入力デバイス選択"
+        line(f"[Esc] {back}に戻る", 40, y + 28, C_DIM)
 
     # ── Calibration screens ──────────────────────────────────
     elif scr == "startup":
@@ -751,7 +753,7 @@ def draw_operator(surf, state: State, fonts):
         calib_dev = calib.get("device")
         if calib_dev != state.device_label:
             src = calib_dev or "不明"
-            draw_text(surf, f"※ 別のデバイスで校正された値です（校正時: {src}）  [R] で再校正",
+            draw_text(surf, f"※ 別のデバイスで校正された値です（校正時: {src}）  [R] → [U] で再校正",
                       f_small, C_WARN, W // 2, y, anchor="midtop")
         y += 22
         # 校正時のローカット差は通常影響しない（純音で校正するため）ので参考表示に留める
@@ -771,7 +773,7 @@ def draw_operator(surf, state: State, fonts):
         y += 26
         line("[S]  スキップしてスタート", 40, y, C_DIM)
         y += 26
-        line("[R]  再キャリブレーション", 40, y, C_DIM)
+        line("[R]  キャリブレーション選択へ（[U] で再校正）", 40, y, C_DIM)
         y += 26
         line("[D]  入力デバイスを変更", 40, y, C_DIM)
 
@@ -839,7 +841,7 @@ def draw_operator(surf, state: State, fonts):
 
         line("[Enter / S] 保存して次へ（暗騒音測定）", 40, y, C_OK)
         y += 26
-        line("[R] やり直し", 40, y, C_DIM)
+        line("[R] 同じ名前で最初から測り直し", 40, y, C_DIM)
 
     elif scr == "noise_setup":
         draw_text(surf, "暗騒音 測定設定", f_title, C_ACCENT, 40, y)
@@ -881,7 +883,7 @@ def draw_operator(surf, state: State, fonts):
         y += 16
         line("[Enter] 測定開始", 40, y, C_OK);   y += 26
         line("[S] スキップ（ノイズゲートなし）", 40, y, C_DIM); y += 26
-        line("[R] キャリブレーションからやり直し", 40, y, C_DIM)
+        line("[R] キャリブレーション選択へ戻る", 40, y, C_DIM)
 
     elif scr == "noise_measure":
         draw_text(surf, "暗騒音 計測中", f_title, C_ACCENT, 40, y)
@@ -940,7 +942,7 @@ def draw_operator(surf, state: State, fonts):
         keys = [
             ("[SPACE] 開始 / 停止", C_TEXT),
             ("[N]  暗騒音再測定", C_DIM),
-            ("[R]  再キャリブレーション", C_DIM),
+            ("[R]  キャリブレーション選択へ", C_DIM),
             ("[F]  観客画面フルスクリーン切替", C_DIM),
             ("[Q / Esc]  終了", C_DIM),
         ]
@@ -1219,7 +1221,8 @@ def handle_key(event, state: State, audio: AudioEngine):
     scr = state.screen
 
     # ── Global keys ──────────────────────────────────────────
-    if key in (pygame.K_q, pygame.K_ESCAPE):
+    # 名前入力中は Q を文字として、Esc を「戻る」として扱う
+    if key in (pygame.K_q, pygame.K_ESCAPE) and scr != "calib_name":
         return False   # signal quit
 
     # ── Input device select ──────────────────────────────────
@@ -1254,7 +1257,7 @@ def handle_key(event, state: State, audio: AudioEngine):
             lowcut = state.calibrations[name].get("lowcut")
             if lowcut in LOWCUT_OPTIONS:
                 state.lowcut_hz = lowcut
-            _begin_calibration(state, name)
+            _begin_calibration(state, audio, name)
         elif key == pygame.K_n:
             state.input_str = ""
             state.screen = "calib_name"
@@ -1266,7 +1269,16 @@ def handle_key(event, state: State, audio: AudioEngine):
 
     # ── New calibration name input ───────────────────────────
     if scr == "calib_name":
-        if key == pygame.K_BACKSPACE:
+        if key == pygame.K_ESCAPE:
+            state.input_str = ""
+            state.status_msg = ""
+            if state.calibrations:
+                state.screen = "calib_select"
+            else:
+                audio.stop()
+                _rescan_devices(state)
+                state.screen = "device_select"
+        elif key == pygame.K_BACKSPACE:
             state.input_str = state.input_str[:-1]
         elif key in (pygame.K_RETURN, pygame.K_KP_ENTER):
             name = state.input_str.strip()
@@ -1275,7 +1287,7 @@ def handle_key(event, state: State, audio: AudioEngine):
             elif name in state.calibrations:
                 state.status_msg = "同じ名前が既にあります。既存データの更新は [U] を選択してください"
             else:
-                _begin_calibration(state, name)
+                _begin_calibration(state, audio, name)
         elif event.unicode and event.unicode.isprintable() and len(state.input_str) < 48:
             state.input_str += event.unicode
         return True
@@ -1328,7 +1340,11 @@ def handle_key(event, state: State, audio: AudioEngine):
             return True
 
         if key == pygame.K_r:
-            _reset_calib(state)
+            if scr == "startup":
+                _reset_calib(state)
+            else:
+                # 測定途中のやり直しは同じプロファイル名のまま step1 へ
+                _begin_calibration(state, audio, state.calib_name)
             return True
 
         if key == pygame.K_d:
@@ -1373,7 +1389,7 @@ def handle_key(event, state: State, audio: AudioEngine):
                 state.screen = "noise_setup"
                 audio.start()
         elif key == pygame.K_r:
-            _reset_calib(state)
+            _begin_calibration(state, audio, state.calib_name)
         return True
 
     elif scr == "noise_setup":
@@ -1461,16 +1477,42 @@ def handle_key(event, state: State, audio: AudioEngine):
 
 
 def _reset_calib(state: State):
-    state.screen      = "calib_step1"
-    state.calib_pts   = []
+    state.calib_pts = []
     state.confirm_calib = None
-    state.input_str   = ""
-    state.calib       = None
-    state.nf_floor    = None
-    state.nf_frozen   = False
+    state.input_str = ""
+    state.calib = None
+    state.nf_floor = None
+    state.nf_frozen = False
+    state.status_msg = ""
+    _goto_calib_entry(state)
 
 
-def _begin_calibration(state: State, name: str):
+def _goto_calib_entry(state: State):
+    """保存済みプロファイルがあれば calib_select、なければ calib_name へ。"""
+    state.input_str = ""
+    if state.calibrations:
+        names = list(state.calibrations)
+        if state.calib_name in names:
+            # 直前に使っていた（新規作成した）プロファイルにカーソルを合わせる
+            state.calib_cursor = names.index(state.calib_name)
+        else:
+            state.calib_cursor = min(state.calib_cursor, len(names) - 1)
+        state.screen = "calib_select"
+    else:
+        state.screen = "calib_name"
+
+
+def _begin_calibration(state: State, audio: AudioEngine, name: str):
+    # main の [R] などで入力が止まっていると raw_buf が更新されず、
+    # 停止前の古い値で校正してしまうため、ここで入力を再開する
+    if audio.stream is None:
+        try:
+            audio.start()
+        except Exception as e:
+            state.status_msg = f"入力デバイスを開けません: {e}"
+            return
+        with state.lock:
+            state.raw_buf.clear()
     state.calib_name = name
     state.calib = None
     state.calib_pts = []
@@ -1538,12 +1580,7 @@ def _open_selected_device(state: State, audio: AudioEngine):
         # 開けなければ落とさず選択画面に留まり、別デバイスを選べるようにする
         state.status_msg = f"入力デバイスを開けません: {e}"
         return
-    if state.calibrations:
-        state.calib_cursor = min(state.calib_cursor, len(state.calibrations) - 1)
-        state.screen = "calib_select"
-    else:
-        state.input_str = ""
-        state.screen = "calib_name"
+    _goto_calib_entry(state)
 
 
 def _start_nf_measure(state: State):
