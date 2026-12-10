@@ -32,16 +32,24 @@ main() ループ (30 fps)
 ## 画面遷移
 
 ```
-device_select → startup (calib読込あり)
-             └→ calib_step1 → calib_step2 → calib_confirm
-noise_setup → noise_measure → main
+device_select
+  ├─ calib_select (保存データあり)
+  │    ├→ startup (選択した校正を使用)
+  │    ├→ calib_step1 → calib_step2 → calib_confirm (更新)
+  │    └→ calib_name → calib_step1 → calib_step2 → calib_confirm (新規)
+  └─ calib_name → calib_step1 → calib_step2 → calib_confirm (保存データなし)
+       → noise_setup → noise_measure → main
+
+[R] (startup / noise_setup / main) → _reset_calib → calib_select（保存データなし: calib_name）
+[R] (calib_step1/2 / calib_confirm) → 同じプロファイル名で calib_step1 からやり直し
 ```
 
-- `device_select`: 起動時に必ず表示。`list_input_devices()` の一覧から ↑↓/クリックで選び、ASIO なら ←→ でチャンネル選択。Enter で `AudioEngine` を開いて startup（校正あり）/ calib_step1 へ。開けなければ `status_msg` にエラーを出して留まる。F5 で再スキャン（`_rescan_devices`）
-
-- `startup`: 保存済み calibration を表示。Enter → `noise_setup`、S → `main`、R → `calib_step1`、D → `device_select`（calib_step1/2 でも D 可）。校正時のデバイス（`calibration.json` の `device`）が現在と違えば警告
-- `calib_step1/2`: 騒音計の参照値を入力。raw_buf の平均値を使って回帰
-- `calib_confirm`: プレビュー確認後 `calibration.json` へ保存
+- `device_select`: 起動時に必ず表示。`list_input_devices()` の一覧から ↑↓/クリックで選び、ASIO なら ←→ でチャンネル選択。Enter で `AudioEngine` を開いて calib_select（校正あり）/ calib_name（校正なし）へ。開けなければ `status_msg` にエラーを出して留まる。F5 で再スキャン（`_rescan_devices`）
+- `calib_select`: ↑↓で保存済みプロファイルを選択し、Enter で使用、U で更新測定、N で名前を付けて新規測定、D で `device_select`。プロファイルは名前をキーに管理。入口への振り分けは `_goto_calib_entry`（使用中の `calib_name` にカーソルを合わせる）
+- `calib_name`: 新規プロファイル名を入力して Enter で `calib_step1` へ。Esc で calib_select（保存データなし: device_select）に戻る。この画面では Q/Esc は終了キーにならない
+- `startup`: 保存済み calibration を表示。Enter → `noise_setup`、S → `main`、R → `calib_select`（U で再校正）、D → `device_select`（calib_step1/2 でも D 可）。校正時のデバイス（`calibration.json` の `device`）が現在と違えば警告
+- `calib_step1/2`: 騒音計の参照値を入力。raw_buf の平均値を使って回帰。`_begin_calibration` は入力が止まっていれば `audio.start()` して `raw_buf` を捨ててから始める
+- `calib_confirm`: プレビュー確認後、現在の名前のプロファイルを `calibration.json` へ保存
 - `noise_setup`: ローカット（先頭行）と暗騒音測定パラメータ（duration / percentile / margin）の設定
 - `noise_measure`: 自動タイマー計測、完了で `main` へ遷移
 - `main`: 計測画面（大型 dB 表示 + 折れ線グラフ）。`SPACE` で計測開始/停止。**再開時**は履歴に切れ目マーカー `(t, None)` を挿入して折れ線を停止前とつなげず、最大/最小（`spl_max/min` とその `_t`）・`spl_sum/count` をリセットする
@@ -62,14 +70,14 @@ noise_setup → noise_measure → main
 | `GRID_DBS` | [30,50,70,90,110,130] | グラフ水平グリッド |
 | `DB_COLORS` | 70/90/110 dB | グラフ折れ線・統計値（最大/最小）の色閾値（シアングリーン/明黄/明橙/明赤） |
 | `DB_GRADIENT` | 40/65/85/105/120 dB | アイコン・キャプション用の連続グラデーション基準点（青→緑→黄→橙→赤、`db_color_smooth` で線形補間） |
-| `NOISE_LABELS` | 30〜120 dB の7段階 | 騒音レベルラベル（上限dB, 大人ラベル, 大人アイコン, 子どもラベル, 子どもアイコン） |
+| `NOISE_LABELS` | 30〜110 dB の6段階（20 dB 刻み、大人・子ども同カテゴリ） | 騒音レベルラベル（上限dB, 大人ラベル, 大人アイコン, 子どもラベル, 子どもアイコン） |
 | `LOWCUT_OPTIONS` | [0,50,63,80,100,125,160] | ローカットのカットオフ候補 Hz（0 = オフ） |
 
 ## キャリブレーション
 
 - 2点: `dB_SPL = a * dB_raw + b`（`calib_from_two_points`）
 - 1点: `a=1.0`, `b = spl_ref - raw_avg`（`calib_from_one_point`）
-- 保存先: `calibration.json`（スクリプトと同階層）
+- 保存先: `calibration.json`（スクリプトと同階層）。トップレベルのキーがプロファイル名で、値に係数・デバイス・ローカットを保存。従来のフラットな単一データ形式も読み込み可能
 
 ## ローカットフィルタ
 
@@ -92,7 +100,7 @@ noise_setup → noise_measure → main
 - **最大/最小 更新フラッシュ（kids のみ）**: 値が更新されてから `UPDATE_FLASH_SEC` 秒間、数字の周りに値の色（`db_color_smooth`）で広がりながら消えるリング＋淡いハイライトを描画。音を出すたびに最大/最小が伸びたことが観客に伝わる
 - **表示スロットル**: `DISP_RISE_HZ` / `DISP_FALL_HZ` で `disp_spl` を上昇・下降別に更新。上昇ピークは `_disp_peak` で保持。はしごマーカーの目標値は `LADDER_RISE_HZ` / `LADDER_FALL_HZ` と独立したピーク・タイマーで更新し、`ladder_pos` は上昇時に `LADDER_RISE_DB_PER_SEC` で速度制限して素早く移動し、下降時は `LADDER_FALL_SMOOTH` で滑らかに戻す
 - **騒音レベルラベル**: `noise_label(disp_spl, mode)` で `NOISE_LABELS` からモード別のラベル/アイコンを選択し、`_draw_level_group()` で大型イラスト（adult: 高さ `top_h*0.5`、kids: `top_h*0.45`）+ キャプションを縦積み表示。アイコンは `icons/` の白ピクトグラム（基本 128×128、`jet.png` のみ横長）を `_get_icon(file, height, max_w)` で高さ×最大幅の枠に収めてキャッシュ読込し `BLEND_RGBA_MULT` で `db_color_smooth` にティント。キャプションは列幅を超える場合のみ縮小。画像がなければテキストのみ。`nf_frozen` 時は数字と同様に減光
-- **はしご型たとえメーター（kids のみ）**: `draw_noise_ladder(surf, state, rect, spl, marker_spl)`。`rect` はウィンドウ縦いっぱいの幅広列。内部は左列（幅42%）＝最大/最小の数値ラベル、右側＝アイコン列＋dB目盛り。`NOISE_LABELS` 全7段の子どもアイコンを dB リニア軸（`DB_MIN`〜`DB_MAX`）上に縦積みし、アイコン・目盛り・ラベルのフォントは `rect` 高さ `h` に比例（縦を大きく取るほど大きく＝遠方視認性）。アクティブ段は `db_color_smooth` ティント+1.3倍、非アクティブ段は中明度グレー `(150,150,150)`（暗くしすぎない）。現在レベルのマーカーは独立して更新された `marker_spl` を目標に、`State.ladder_pos` で描画レート平滑追従。セッション `spl_min`〜`spl_max` を半透明レンジ帯＋上下端キャップ線＋左列の「最大／最小」数値ラベル（`db_color_smooth` 着色）で統合表示し、ダイナミクスレンジを可視化
+- **はしご型たとえメーター（kids のみ）**: `draw_noise_ladder(surf, state, rect, spl, marker_spl)`。`rect` はウィンドウ縦いっぱいの幅広列。内部は左列（幅42%）＝最大/最小の数値ラベル、右側＝アイコン列＋dB目盛り。`NOISE_LABELS` 全6段の子どもアイコンを dB リニア軸（`DB_MIN`〜`DB_MAX`）上に縦積みし、アイコン・目盛り・ラベルのフォントは `rect` 高さ `h` に比例（縦を大きく取るほど大きく＝遠方視認性）。アクティブ段は `db_color_smooth` ティント+1.3倍、非アクティブ段は中明度グレー `(150,150,150)`（暗くしすぎない）。現在レベルのマーカーは独立して更新された `marker_spl` を目標に、`State.ladder_pos` で描画レート平滑追従。セッション `spl_min`〜`spl_max` を半透明レンジ帯＋上下端キャップ線＋左列の「最大／最小」数値ラベル（`db_color_smooth` 着色）で統合表示し、ダイナミクスレンジを可視化
 
 ## ノイズゲート
 
@@ -119,7 +127,7 @@ noise_setup → noise_measure → main
 decibel_meter.py         # アプリ本体（全ロジック）
 decibel_meter.bat        # GUI 起動用（.venv があればそれを、なければ PATH の pythonw を使う。Shift_JIS/CRLF）
 requirements.txt         # 依存パッケージ
-calibration.json         # キャリブレーション保存（自動生成、校正時のデバイス名も保存）
+calibration.json         # 名前をキーにした複数キャリブレーション保存（自動生成）
 specification.md         # 企画仕様書
 icons/                   # 騒音レベルラベル用アイコン（白ピクトグラム PNG、同名差し替え可）
 tools/generate_icons.py  # アイコンの生成スクリプト（python tools/generate_icons.py で icons/ を再生成）
