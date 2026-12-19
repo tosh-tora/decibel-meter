@@ -37,12 +37,31 @@ BLOCK_SIZE    = 1024          # ~21–23 ms per callback (44.1/48 kHz)
 ALPHA         = 0.3           # EMA smoothing factor
 HISTORY_SEC   = 60
 UPDATE_HZ     = 12.5          # graph data rate
-DISP_HZ       = 3.0           # audience big-number refresh rate (Hz)
+DISP_RISE_HZ  = 12.5          # audience level refresh rate while rising (Hz)
+DISP_FALL_HZ  = 5.0           # audience level refresh rate while falling (Hz)
+LADDER_RISE_HZ = 20.0         # ladder marker target refresh rate while rising (Hz)
+LADDER_FALL_HZ = 12.5          # ladder marker target refresh rate while falling (Hz)
+LADDER_FALL_SMOOTH = 0.15     # marker interpolation factor while falling
+LADDER_RISE_DB_PER_SEC = 360.0  # maximum marker rise speed (dB/s)
 UPDATE_FLASH_SEC = 0.8        # 最大/最小 更新フラッシュの表示秒数
 HISTORY_MAX   = int(HISTORY_SEC * UPDATE_HZ)
 RAW_BUF_MAX   = int(3 * UPDATE_HZ)   # 3 s window for calibration snapshot
 
 CALIB_FILE    = Path(__file__).parent / "calibration.json"
+
+
+def _rate_limited_level(value, displayed, peak, last_update, now, rise_hz, fall_hz):
+    peak = max(peak, value)
+    rising = peak > displayed
+    if not rising and value >= displayed:
+        return displayed, peak, last_update
+    rate_hz = rise_hz if rising else fall_hz
+    if now - last_update >= 1.0 / rate_hz:
+        displayed = peak if rising else value
+        peak = value
+        last_update = now
+    return displayed, peak, last_update
+
 
 # ローカット（空調ノイズ対策の HPF）のカットオフ候補 Hz。0 = オフ
 LOWCUT_OPTIONS = [0, 50, 63, 80, 100, 125, 160]
@@ -112,6 +131,9 @@ class State:
         self.disp_spl         = 0.0    # rate-limited SPL shown on screen
         self._last_disp_t     = 0.0
         self._disp_peak       = 0.0    # peak accumulator within each display interval
+        self.ladder_spl       = 0.0    # independently rate-limited ladder marker target
+        self._last_ladder_t   = 0.0
+        self._ladder_peak     = 0.0
 
         # calibration
         self.calib  = None             # {"a": float, "b": float} or None
@@ -147,6 +169,7 @@ class State:
         # UI misc
         self.aud_mode       = "kids"   # audience view mode: "kids" (大人・子ども) | "adult" (大人)
         self.ladder_pos     = 0.0      # smoothed marker dB on the noise ladder (render thread only)
+        self._ladder_update_t = time.monotonic()
         self.fullscreen     = False
         self.show_overlay   = False    # Tab: operator overlay on audience view
         self.status_msg     = ""       # one-line status for operator panel
@@ -363,14 +386,14 @@ class AudioEngine:
                 s.nf_frozen = False
                 s.nf_frozen_val = s.current_spl
 
-            # display throttle: show peak within each interval at DISP_HZ
+            # Keep rising peaks responsive while limiting falling-level updates.
             val_now = s.nf_frozen_val if s.nf_frozen else s.current_spl
-            if val_now > s._disp_peak:
-                s._disp_peak = val_now
-            if now - s._last_disp_t >= 1.0 / DISP_HZ:
-                s.disp_spl     = s._disp_peak
-                s._disp_peak   = val_now   # reset with current value
-                s._last_disp_t = now
+            s.disp_spl, s._disp_peak, s._last_disp_t = _rate_limited_level(
+                val_now, s.disp_spl, s._disp_peak, s._last_disp_t, now,
+                DISP_RISE_HZ, DISP_FALL_HZ)
+            s.ladder_spl, s._ladder_peak, s._last_ladder_t = _rate_limited_level(
+                val_now, s.ladder_spl, s._ladder_peak, s._last_ladder_t, now,
+                LADDER_RISE_HZ, LADDER_FALL_HZ)
 
             # 最大/最小は毎コールバック（表示ピークと同じ val_now）で追跡する。
             # 履歴サンプリング間隔（1/UPDATE_HZ）でのみ更新すると、その隙間に出た
@@ -977,7 +1000,7 @@ def _draw_level_group(surf, cx, top_h, icon_file, text, color, icon_h, cap_w, lb
     surf.blit(lbl_surf, lbl_surf.get_rect(centerx=cx, top=gy))
 
 
-def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl):
+def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl, marker_spl):
     """はしご型たとえメーター（大人・子どもモード）。
 
     NOISE_LABELS 全6段の小アイコンを dB リニア軸上に縦積みし、現在レベルの
@@ -1077,8 +1100,16 @@ def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl):
             surf.blit(vs, nrect)
             pygame.draw.line(surf, col, (rx + 3, yv), (lad_x, yv), 1)
 
-    # current-level marker: smoothed at render rate (30 fps)
-    state.ladder_pos += (spl - state.ladder_pos) * 0.15
+    # Move upward at a bounded speed to avoid snapping on large level changes.
+    marker_delta = marker_spl - state.ladder_pos
+    if marker_delta > 0:
+        now = time.monotonic()
+        dt = min(now - state._ladder_update_t, 1.0 / 30.0)
+        state._ladder_update_t = now
+        state.ladder_pos += min(marker_delta, LADDER_RISE_DB_PER_SEC * dt)
+    else:
+        state._ladder_update_t = time.monotonic()
+        state.ladder_pos += marker_delta * LADDER_FALL_SMOOTH
     my  = ty(state.ladder_pos)
     mcol = (255, 250, 200)
     if state.nf_frozen:
@@ -1170,7 +1201,7 @@ def draw_audience(surf, state: State, fonts):
     if kids:
         # 右=ウィンドウ縦いっぱいのはしごメーター（最大/最小統合）、その左=大型アクティブアイコン
         ladder_rect = pygame.Rect(content_r + 4, 8, lad_col_w - 12, H - 16)
-        draw_noise_ladder(surf, state, ladder_rect, spl)
+        draw_noise_ladder(surf, state, ladder_rect, spl, state.ladder_spl)
 
         big_cx = content_r - icon_zone_w // 2
         _draw_level_group(surf, big_cx, top_h, lbl_icon, lbl_text, lbl_color,
