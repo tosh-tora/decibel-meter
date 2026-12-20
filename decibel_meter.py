@@ -98,14 +98,7 @@ C_OK       = (76,  219, 110)
 C_WARN     = (255, 140, 0)
 C_ERR      = (255,  60,  60)
 
-DB_COLORS = [
-    (70,  (0,   255, 180)),   # bright cyan-green
-    (90,  (255, 230,   0)),   # bright yellow
-    (110, (255, 150,   0)),   # bright orange
-    (999, (255,  55,  55)),   # bright red
-]
-
-# アイコン・ラベル用の連続グラデーション（遠くから見える明るめの色）
+# 音量を表す色（グラフ・はしご・アイコン・最大/最小で共通）の連続グラデーション（遠くから見える明るめの色）
 DB_GRADIENT = [
     # (dB, color) — 青 → 緑 → 黄 → 橙 → 赤 を線形補間
     (40,  (100, 185, 255)),   # bright blue
@@ -122,7 +115,7 @@ ICON_DIR = Path(__file__).parent / "icons"
 
 NOISE_LABELS = [
     # (上限dB, 大人ラベル, 大人アイコン, 子どもラベル, 子どもアイコン)
-    # 境界は GRID_DBS / DB_COLORS と同じ 20 dB 刻み（issue #22）。大人・子どもで同じカテゴリ
+    # 境界は GRID_DBS と同じ 20 dB 刻み（issue #22）。大人・子どもで同じカテゴリ
     (30,  "ひそひそ声",   "whisper.png",      "ひそひそごえ",   "whisper.png"),
     (50,  "静かな部屋",   "library.png",      "しずかなおへや", "library.png"),
     (70,  "話し声",       "conversation.png", "はなしごえ",     "conversation.png"),
@@ -153,6 +146,7 @@ class State:
         # graph
         self.history          = deque(maxlen=HISTORY_MAX)
         self._last_hist_t     = 0.0
+        self._hist_peak       = None   # max meter_spl since the last history sample
         self.running          = False
 
         # display throttle (audience big number)
@@ -390,7 +384,7 @@ class AudioEngine:
             smoothed    = s._ema_raw
             s.current_raw = smoothed
             s.raw_buf.append(smoothed)
-            # 表示専用の平滑化。校正・暗騒音・ゲート・グラフは _ema_raw 側を使う
+            # 表示専用の平滑化。校正・暗騒音・ゲートは _ema_raw 側を使う
             alpha_d     = DISP_ALPHA_RISE if raw > s._ema_disp else ALPHA
             s._ema_disp = alpha_d * raw + (1 - alpha_d) * s._ema_disp
 
@@ -446,11 +440,15 @@ class AudioEngine:
                 if s.spl_min is None or val_now < s.spl_min:
                     s.spl_min = val_now
                     s.spl_min_t = now
+                # グラフも同じ値を使い、記録間隔の隙間に出たピークを落とさない
+                if s._hist_peak is None or val_now > s._hist_peak:
+                    s._hist_peak = val_now
 
             hist_dt = 1.0 / s.rates["graph"]
             if s.running and (now - s._last_hist_t) >= hist_dt:
                 val = s.nf_frozen_val if s.nf_frozen else s.current_spl
-                s.history.append((now, val))
+                s.history.append((now, s._hist_peak))
+                s._hist_peak   = None
                 s._last_hist_t = _tick_time(s._last_hist_t, now, hist_dt)
                 s.spl_sum   += val
                 s.spl_count += 1
@@ -558,15 +556,8 @@ def draw_text(surf, text, font, color, x, y, anchor="topleft"):
     return rect
 
 
-def db_color(db):
-    for threshold, color in DB_COLORS:
-        if db < threshold:
-            return color
-    return DB_COLORS[-1][1]
-
-
 def db_color_smooth(db):
-    """DB_GRADIENT を線形補間した色を返す（アイコン・キャプション用）。"""
+    """DB_GRADIENT を線形補間した色を返す（音量を表す色はすべてこれを使う）。"""
     pts = DB_GRADIENT
     if db <= pts[0][0]:
         return pts[0][1]
@@ -626,13 +617,34 @@ def _get_icon(filename: str, height: int, max_w: int | None = None):
     return _ICON_CACHE[key]
 
 
+_graph_grad = (None, None)   # (key, Surface) 直近の1枚だけ保持
+
+
+def _graph_gradient(w, h, plot_top, plot_h):
+    """各行をその高さの dB の色で塗った不透明 Surface を返す（グラフの着色用）。"""
+    global _graph_grad
+    key = (w, h, plot_top, plot_h)
+    if _graph_grad[0] != key:
+        grad = pygame.Surface((w, h), pygame.SRCALPHA)
+        for y in range(h):
+            db = DB_MIN + (plot_top + plot_h - y) / plot_h * (DB_MAX - DB_MIN)
+            grad.fill((*db_color_smooth(db), 255), (0, y, w, 1))
+        _graph_grad = (key, grad)
+    return _graph_grad[1]
+
+
 def draw_graph(surf, history, area: pygame.Rect, font_s):
-    """Draw the 120-second dB SPL history graph inside *area*."""
+    """Draw the HISTORY_SEC-second dB SPL history graph inside *area*.
+
+    線と塗りは、はしごメーターと同じ配色で高さ（dB）ごとに色を付ける。
+    """
     PAD_L, PAD_R, PAD_T, PAD_B = 46, 14, 10, 24
     gx = area.left + PAD_L
     gy = area.top  + PAD_T
     gW = area.width  - PAD_L - PAD_R
     gH = area.height - PAD_T - PAD_B
+    if gW <= 0 or gH <= 0:      # 極端に小さいウィンドウ
+        return
 
     # y-axis grid & labels
     for g in GRID_DBS:
@@ -674,21 +686,20 @@ def draw_graph(surf, history, area: pygame.Rect, font_s):
             draw_text(surf, f"-{sec}s", font_s, (90, 90, 90), x, gy + gH + 3, anchor="midtop")
 
     # filled area + stroke（セグメントごとに独立して描画）
-    fill = pygame.Surface((area.width, area.height), pygame.SRCALPHA)
-    offset  = (area.left, area.top)
+    # 白で描いてから縦グラデーションを乗算し、線分の途中も高さどおりの色にする
+    layer   = pygame.Surface(area.size, pygame.SRCALPHA)
     floor_y = gy + gH - area.top
-    for pts in segments:
-        if len(pts) < 2:
-            continue
-        shifted = [(p[0] - offset[0], p[1] - offset[1]) for p in pts]
-        fill_pts = shifted + [(shifted[-1][0], floor_y), (shifted[0][0], floor_y)]
-        if len(fill_pts) >= 3:
-            pygame.draw.polygon(fill, (240, 192, 64, 38), fill_pts)
-    surf.blit(fill, area.topleft)
-
-    for pts in segments:
-        if len(pts) >= 2:
-            pygame.draw.lines(surf, C_ACCENT, False, pts, 2)
+    line_w  = max(3, min(4, area.height // 100))   # 遠くからも色が分かる太さ
+    shifted = [[(x - area.left, y - area.top) for x, y in pts]
+               for pts in segments if len(pts) >= 2]
+    for pts in shifted:
+        pygame.draw.polygon(layer, (255, 255, 255, 38),
+                            pts + [(pts[-1][0], floor_y), (pts[0][0], floor_y)])
+    for pts in shifted:
+        pygame.draw.lines(layer, (255, 255, 255, 255), False, pts, line_w)
+    layer.blit(_graph_gradient(area.width, area.height, PAD_T, gH), (0, 0),
+               special_flags=pygame.BLEND_RGBA_MULT)
+    surf.blit(layer, area.topleft)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1011,7 +1022,7 @@ def draw_operator(surf, state: State, fonts):
     elif scr == "main":
         spl = state.current_spl
         db_str = f"{max(0, min(140, round(spl)))}"
-        color = db_color(spl)
+        color = db_color_smooth(spl)
 
         # big number
         draw_text(surf, db_str + " dB SPL", fonts["large"], color, W // 2, y, anchor="midtop")
@@ -1292,7 +1303,7 @@ def draw_audience(surf, state: State, fonts):
         for label, val, anchor_bottom in [("最大", state.spl_max, False),
                                            ("最小", state.spl_min, True)]:
             ls = f_slbl.render(label, True, (215, 212, 195))   # bright: readable from a distance
-            vs = f_stat.render(str(round(val)), True, db_color(val))
+            vs = f_stat.render(str(round(val)), True, db_color_smooth(val))
             block_h = ls.get_height() + 2 + vs.get_height()
             ty = (top_h - margin - block_h) if anchor_bottom else margin
             surf.blit(ls, ls.get_rect(centerx=left_cx, top=ty))
@@ -1549,6 +1560,7 @@ def handle_key(event, state: State, audio: AudioEngine):
                     # 計測開始: 直前の履歴と折れ線をつなげず、統計をリセット
                     if state.history:
                         state.history.append((time.time(), None))  # 折れ線の切れ目マーカー
+                    state._hist_peak = None
                     state.spl_max = None
                     state.spl_min = None
                     state.spl_max_t = 0.0
@@ -1562,6 +1574,7 @@ def handle_key(event, state: State, audio: AudioEngine):
         elif key == pygame.K_r:
             state.running = False
             state.history.clear()
+            state._hist_peak = None
             state.spl_max = None
             state.spl_min = None
             state.spl_sum = 0.0
