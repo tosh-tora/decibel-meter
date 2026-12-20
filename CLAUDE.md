@@ -52,16 +52,22 @@ device_select
 - `calib_confirm`: プレビュー確認後、現在の名前のプロファイルを `calibration.json` へ保存
 - `noise_setup`: ローカット（先頭行）と暗騒音測定パラメータ（duration / percentile / margin）の設定
 - `noise_measure`: 自動タイマー計測、完了で `main` へ遷移
-- `main`: 計測画面（大型 dB 表示 + 折れ線グラフ）。`SPACE` で計測開始/停止。**再開時**は履歴に切れ目マーカー `(t, None)` を挿入して折れ線を停止前とつなげず、最大/最小（`spl_max/min` とその `_t`）・`spl_sum/count` をリセットする
+- `main`: 計測画面（大型 dB 表示 + 折れ線グラフ）。`SPACE` で計測開始/停止、`U` で更新頻度パネル。**再開時**は履歴に切れ目マーカー `(t, None)` を挿入して折れ線を停止前とつなげず、最大/最小（`spl_max/min` とその `_t`）・`spl_sum/count` をリセットする
 
 ## 主要定数（変更が多い箇所）
 
 | 定数 | 既定値 | 役割 |
 |------|--------|------|
 | `ALPHA` | 0.3 | EMA 平滑化係数（小さいほど滑らか） |
+| `DISP_ALPHA_RISE` | 0.7 | 観客画面の表示値だけに使う上昇時の EMA 係数（下降時は `ALPHA`） |
 | `HISTORY_SEC` | 60 | グラフ表示秒数 |
-| `UPDATE_HZ` | 12.5 | グラフ更新レート |
-| `DISP_HZ` | 3.0 | 観客画面の数字更新レート（インターバル内の最大値を表示） |
+| `UPDATE_HZ` | 12.5 | グラフ更新レートの既定値（`rates["graph"]`） |
+| `DISP_RISE_HZ` / `DISP_FALL_HZ` | 10.0 / 2.0 | 観客画面の数字・アイコン更新レートの既定値（上昇時 / 下降時。上昇時はインターバル内の最大値） |
+| `LADDER_RISE_HZ` / `LADDER_FALL_HZ` | 20.0 / 12.5 | はしごマーカーの独立した目標値更新レートの既定値（上昇時 / 下降時） |
+| `RATE_OPTIONS` / `RATE_ROWS` | 1〜30 Hz | 更新頻度パネルの選択肢 / 項目（キー・項目名・既定値） |
+| `LADDER_RISE_DB_PER_SEC` | 360.0 | はしごマーカーの上昇速度上限 dB/s |
+| `LADDER_FALL_SMOOTH` | 0.15 | はしごマーカーの下降時補間係数 |
+| `LABEL_HYST_DB` | 2.0 | 騒音レベルラベルを下の段へ戻すのに必要な境界からの余裕 dB |
 | `UPDATE_FLASH_SEC` | 0.8 | kids メーターの最大/最小 更新フラッシュの表示秒数 |
 | `DB_MIN/MAX` | 20/130 | グラフ Y 軸範囲 |
 | `GRID_DBS` | [30,50,70,90,110,130] | グラフ水平グリッド |
@@ -95,14 +101,18 @@ device_select
 - **セッション統計**: `State.spl_max / spl_min / spl_sum / spl_count` に蓄積。adult モードのみ左端の列に最大（上）・最小（下）を表示（kids はメーターに統合）。`R` キーで `history.clear()` と同時にリセット。最大/最小が更新された時刻は `State.spl_max_t / spl_min_t`（`time.time()`）に記録し、kids メーターの更新フラッシュに使用
   - **サンプリング**: `spl_max/min` は表示値（`disp_spl`）と同じ `val_now` を**毎コールバック**で追跡（履歴サンプリング間隔だと隙間の瞬間ピークを取りこぼし「表示値 > max」が起きるため）。`spl_sum/count`（平均用）は履歴レート（`UPDATE_HZ`）で蓄積
 - **最大/最小 更新フラッシュ（kids のみ）**: 値が更新されてから `UPDATE_FLASH_SEC` 秒間、数字の周りに値の色（`db_color_smooth`）で広がりながら消えるリング＋淡いハイライトを描画。音を出すたびに最大/最小が伸びたことが観客に伝わる
-- **表示スロットル**: `DISP_HZ` ごとに `disp_spl` を更新。インターバル内の最大値を `_disp_peak` で追跡して反映
-- **騒音レベルラベル**: `noise_label(disp_spl, mode)` で `NOISE_LABELS` からモード別のラベル/アイコンを選択し、`_draw_level_group()` で大型イラスト（adult: 高さ `top_h*0.5`、kids: `top_h*0.45`）+ キャプションを縦積み表示。アイコンは `icons/` の白ピクトグラム（基本 128×128、`jet.png` のみ横長）を `_get_icon(file, height, max_w)` で高さ×最大幅の枠に収めてキャッシュ読込し `BLEND_RGBA_MULT` で `db_color_smooth` にティント。キャプションは列幅を超える場合のみ縮小。画像がなければテキストのみ。`nf_frozen` 時は数字と同様に減光
-- **はしご型たとえメーター（kids のみ）**: `draw_noise_ladder(surf, state, rect, spl)`。`rect` はウィンドウ縦いっぱいの幅広列。内部は左列（幅42%）＝最大/最小の数値ラベル、右側＝アイコン列＋dB目盛り。`NOISE_LABELS` 全6段の子どもアイコンを dB リニア軸（`DB_MIN`〜`DB_MAX`）上に縦積みし、アイコン・目盛り・ラベルのフォントは `rect` 高さ `h` に比例（縦を大きく取るほど大きく＝遠方視認性）。アクティブ段は `db_color_smooth` ティント+1.3倍、非アクティブ段は中明度グレー `(150,150,150)`（暗くしすぎない）。現在レベルのマーカー（`h` 比例の三角＋横線、`State.ladder_pos` で30fps平滑追従）。セッション `spl_min`〜`spl_max` を半透明レンジ帯＋上下端キャップ線＋左列の「最大／最小」数値ラベル（`db_color_smooth` 着色）で統合表示し、ダイナミクスレンジを可視化
+- **表示用の平滑化**: 打撃音のピークを出すため、`_ema_disp`（上昇時 `DISP_ALPHA_RISE`、下降時 `ALPHA`）から `meter_spl` を作り、数字・アイコン・はしごマーカー・最大/最小に使う（`nf_frozen` 中は直前値を保持）。校正・暗騒音・ゲート・グラフ履歴は `_ema_raw` / `current_spl` のまま。そのため瞬間音では最大値がグラフの山より高くなる
+- **更新頻度の設定**: 実行中の値は `State.rates`（キーは `RATE_ROWS`）。main 画面の `U` で `_draw_rates_panel()` を左下に重ね、↑↓/←→/クリックで変更（即反映）、Backspace で既定値、U/Esc で閉じる（開いている間の Esc はアプリを終了しない）。変更のたびに `settings.json` へ保存し、起動時に `load_rates()` で復元（不正値は既定値）
+  - 更新は音声ブロック（約21 ms）単位でしか起きないので、`_tick_time()` が1ブロック以内の遅れを繰り越さず、平均を設定値どおりに保つ
+  - `HISTORY_MAX` は最大の選択肢でも `HISTORY_SEC` が収まる長さ。表示範囲は `draw_graph` が時刻で切る
+- **表示スロットル**: `rates["disp_rise"]` / `rates["disp_fall"]` で `disp_spl` を上昇・下降別に更新。上昇ピークは `_disp_peak` で保持。はしごマーカーの目標値は `rates["ladder_rise"]` / `rates["ladder_fall"]` と独立したピーク・タイマーで更新し、`ladder_pos` は上昇時に `LADDER_RISE_DB_PER_SEC` で速度制限して素早く移動し、下降時は `LADDER_FALL_SMOOTH` で滑らかに戻す
+- **騒音レベルラベル**: `noise_level_index(disp_spl, 直前の段)` が段 `State.label_idx` を決め（上の段へは境界で即切替、下の段へは境界を `LABEL_HYST_DB` 下回ってから。ちらつき防止）、`noise_label(label_idx, mode)` でモード別のラベル/アイコンを選択する。はしごのアクティブ段も `label_idx` を使う。`_draw_level_group()` で大型イラスト（adult: 高さ `top_h*0.5`、kids: `top_h*0.45`）+ キャプションを縦積み表示。アイコンは `icons/` の白ピクトグラム（基本 128×128、`jet.png` のみ横長）を `_get_icon(file, height, max_w)` で高さ×最大幅の枠に収めてキャッシュ読込し `BLEND_RGBA_MULT` で `db_color_smooth` にティント。キャプションは列幅を超える場合のみ縮小。画像がなければテキストのみ。`nf_frozen` 時は数字と同様に減光
+- **はしご型たとえメーター（kids のみ）**: `draw_noise_ladder(surf, state, rect, spl, marker_spl)`。`rect` はウィンドウ縦いっぱいの幅広列。内部は左列（幅42%）＝最大/最小の数値ラベル、右側＝アイコン列＋dB目盛り。`NOISE_LABELS` 全6段の子どもアイコンを dB リニア軸（`DB_MIN`〜`DB_MAX`）上に縦積みし、アイコン・目盛り・ラベルのフォントは `rect` 高さ `h` に比例（縦を大きく取るほど大きく＝遠方視認性）。アクティブ段は `db_color_smooth` ティント+1.3倍、非アクティブ段は中明度グレー `(150,150,150)`（暗くしすぎない）。現在レベルのマーカーは独立して更新された `marker_spl` を目標に、`State.ladder_pos` で描画レート平滑追従。セッション `spl_min`〜`spl_max` を半透明レンジ帯＋上下端キャップ線＋左列の「最大／最小」数値ラベル（`db_color_smooth` 着色）で統合表示し、ダイナミクスレンジを可視化
 
 ## ノイズゲート
 
 `nf_floor`（パーセンタイル計算）+ `nf_settings["margin"]` dB が閾値。  
-`current_spl < threshold` のとき `nf_frozen = True`、観客画面の数字が暗くなり `nf_frozen_val`（直前値）を表示・記録する。
+`current_spl < threshold` のとき `nf_frozen = True`、観客画面の数字が暗くなり直前値を保持する（表示は `meter_spl`、グラフ履歴は `nf_frozen_val`）。
 
 ## オーディオ入力（WASAPI / ASIO）
 
@@ -125,6 +135,7 @@ decibel_meter.py         # アプリ本体（全ロジック）
 decibel_meter.bat        # GUI 起動用（.venv があればそれを、なければ PATH の pythonw を使う。Shift_JIS/CRLF）
 requirements.txt         # 依存パッケージ
 calibration.json         # 名前をキーにした複数キャリブレーション保存（自動生成）
+settings.json            # 更新頻度の設定（自動生成、git 管理外）
 specification.md         # 企画仕様書
 icons/                   # 騒音レベルラベル用アイコン（白ピクトグラム PNG、同名差し替え可）
 tools/generate_icons.py  # アイコンの生成スクリプト（python tools/generate_icons.py で icons/ を再生成）

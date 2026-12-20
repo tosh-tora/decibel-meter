@@ -35,14 +35,56 @@ import sounddevice as sd   # type: ignore[import-untyped]
 # ─────────────────────────────────────────────────────────────
 BLOCK_SIZE    = 1024          # ~21–23 ms per callback (44.1/48 kHz)
 ALPHA         = 0.3           # EMA smoothing factor
+DISP_ALPHA_RISE = 0.7         # 観客画面の表示値だけに使う上昇時の EMA 係数（下降時は ALPHA）
 HISTORY_SEC   = 60
+# 更新頻度の既定値 (Hz)。実行中の値は State.rates（main 画面の [U] で変更、settings.json に保存）
 UPDATE_HZ     = 12.5          # graph data rate
-DISP_HZ       = 3.0           # audience big-number refresh rate (Hz)
+DISP_RISE_HZ  = 10.0          # audience number/icon refresh rate while rising
+DISP_FALL_HZ  = 2.0           # audience number/icon refresh rate while falling
+LADDER_RISE_HZ = 20.0         # ladder marker target refresh rate while rising
+LADDER_FALL_HZ = 12.5         # ladder marker target refresh rate while falling
+RATE_OPTIONS  = [1.0, 2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 12.5, 15.0, 20.0, 30.0]   # 選択肢 (Hz)
+RATE_ROWS = [                 # (State.rates のキー, 画面の項目名, 既定値)
+    ("disp_rise",   "数字・アイコン（上昇時）", DISP_RISE_HZ),
+    ("disp_fall",   "数字・アイコン（下降時）", DISP_FALL_HZ),
+    ("ladder_rise", "メーターの▶（上昇時）",    LADDER_RISE_HZ),
+    ("ladder_fall", "メーターの▶（下降時）",    LADDER_FALL_HZ),
+    ("graph",       "グラフ",                   UPDATE_HZ),
+]
+TICK_SLACK_SEC = 0.025        # 約1ブロック分。これ以内の遅れは次の更新間隔で取り戻す
+LADDER_FALL_SMOOTH = 0.15     # marker interpolation factor while falling
+LADDER_RISE_DB_PER_SEC = 360.0  # maximum marker rise speed (dB/s)
+LABEL_HYST_DB = 2.0           # 騒音レベルラベルを下の段へ戻すのに必要な境界からの余裕 dB
 UPDATE_FLASH_SEC = 0.8        # 最大/最小 更新フラッシュの表示秒数
-HISTORY_MAX   = int(HISTORY_SEC * UPDATE_HZ)
+HISTORY_MAX   = int((HISTORY_SEC + 5) * max(RATE_OPTIONS))   # どの更新頻度でも全期間が収まる長さ（再開マーカー分の余裕込み）
 RAW_BUF_MAX   = int(3 * UPDATE_HZ)   # 3 s window for calibration snapshot
 
 CALIB_FILE    = Path(__file__).parent / "calibration.json"
+SETTINGS_FILE = Path(__file__).parent / "settings.json"
+
+
+def _tick_time(last_update, now, interval):
+    """更新時刻として記録する値を返す。
+
+    更新は音声ブロック（約21 ms）単位でしか起きない。now をそのまま記録すると端数の
+    遅れが毎回積み重なって設定値より遅くなるため、1ブロック以内の遅れは繰り越さない。
+    """
+    due = last_update + interval
+    return due if now - due < TICK_SLACK_SEC else now
+
+
+def _rate_limited_level(value, displayed, peak, last_update, now, rise_hz, fall_hz):
+    peak = max(peak, value)
+    rising = peak > displayed
+    if not rising and value >= displayed:
+        return displayed, peak, last_update
+    rate_hz = rise_hz if rising else fall_hz
+    if now - last_update >= 1.0 / rate_hz:
+        displayed = peak if rising else value
+        peak = value
+        last_update = _tick_time(last_update, now, 1.0 / rate_hz)
+    return displayed, peak, last_update
+
 
 # ローカット（空調ノイズ対策の HPF）のカットオフ候補 Hz。0 = オフ
 LOWCUT_OPTIONS = [0, 50, 63, 80, 100, 125, 160]
@@ -90,6 +132,10 @@ NOISE_LABELS = [
 ]
 
 
+def default_rates():
+    return {key: hz for key, _, hz in RATE_ROWS}
+
+
 # ─────────────────────────────────────────────────────────────
 #  State  (shared between audio thread and render thread)
 # ─────────────────────────────────────────────────────────────
@@ -99,6 +145,7 @@ class State:
 
         # audio
         self._ema_raw    = -60.0       # internal EMA accumulator
+        self._ema_disp   = -60.0       # EMA for the audience display (fast attack)
         self.current_raw = -60.0       # smoothed dBFS (for calibration display)
         self.current_spl =  0.0        # calibrated dB SPL
         self.raw_buf     = deque(maxlen=40)   # last ~3 s of raw values
@@ -109,9 +156,14 @@ class State:
         self.running          = False
 
         # display throttle (audience big number)
+        self.meter_spl        = 0.0    # fast-attack SPL fed to the display (held while frozen)
         self.disp_spl         = 0.0    # rate-limited SPL shown on screen
+        self.label_idx        = 0      # NOISE_LABELS index for disp_spl (with hysteresis)
         self._last_disp_t     = 0.0
         self._disp_peak       = 0.0    # peak accumulator within each display interval
+        self.ladder_spl       = 0.0    # independently rate-limited ladder marker target
+        self._last_ladder_t   = 0.0
+        self._ladder_peak     = 0.0
 
         # calibration
         self.calib  = None             # {"a": float, "b": float} or None
@@ -147,7 +199,11 @@ class State:
         # UI misc
         self.aud_mode       = "kids"   # audience view mode: "kids" (大人・子ども) | "adult" (大人)
         self.ladder_pos     = 0.0      # smoothed marker dB on the noise ladder (render thread only)
+        self._ladder_update_t = time.monotonic()
         self.fullscreen     = False
+        self.rates          = default_rates()   # 更新頻度 Hz（RATE_ROWS のキー）
+        self.show_rates     = False    # U: 更新頻度の設定パネル
+        self.rate_cursor    = 0
         self.show_overlay   = False    # Tab: operator overlay on audience view
         self.status_msg     = ""       # one-line status for operator panel
 
@@ -334,12 +390,17 @@ class AudioEngine:
             smoothed    = s._ema_raw
             s.current_raw = smoothed
             s.raw_buf.append(smoothed)
+            # 表示専用の平滑化。校正・暗騒音・ゲート・グラフは _ema_raw 側を使う
+            alpha_d     = DISP_ALPHA_RISE if raw > s._ema_disp else ALPHA
+            s._ema_disp = alpha_d * raw + (1 - alpha_d) * s._ema_disp
 
             if s.calib:
                 a, b = s.calib["a"], s.calib["b"]
                 s.current_spl = a * smoothed + b
+                meter_now     = a * s._ema_disp + b
             else:
                 s.current_spl = smoothed
+                meter_now     = s._ema_disp
 
             # noise floor measurement
             if s.nf_measuring:
@@ -363,17 +424,20 @@ class AudioEngine:
                 s.nf_frozen = False
                 s.nf_frozen_val = s.current_spl
 
-            # display throttle: show peak within each interval at DISP_HZ
-            val_now = s.nf_frozen_val if s.nf_frozen else s.current_spl
-            if val_now > s._disp_peak:
-                s._disp_peak = val_now
-            if now - s._last_disp_t >= 1.0 / DISP_HZ:
-                s.disp_spl     = s._disp_peak
-                s._disp_peak   = val_now   # reset with current value
-                s._last_disp_t = now
+            # Keep rising peaks responsive while limiting falling-level updates.
+            if not s.nf_frozen:
+                s.meter_spl = meter_now
+            val_now = s.meter_spl
+            s.disp_spl, s._disp_peak, s._last_disp_t = _rate_limited_level(
+                val_now, s.disp_spl, s._disp_peak, s._last_disp_t, now,
+                s.rates["disp_rise"], s.rates["disp_fall"])
+            s.label_idx = noise_level_index(s.disp_spl, s.label_idx)
+            s.ladder_spl, s._ladder_peak, s._last_ladder_t = _rate_limited_level(
+                val_now, s.ladder_spl, s._ladder_peak, s._last_ladder_t, now,
+                s.rates["ladder_rise"], s.rates["ladder_fall"])
 
             # 最大/最小は毎コールバック（表示ピークと同じ val_now）で追跡する。
-            # 履歴サンプリング間隔（1/UPDATE_HZ）でのみ更新すると、その隙間に出た
+            # 履歴サンプリング間隔（1/rates["graph"]）でのみ更新すると、その隙間に出た
             # 瞬間ピークが表示値に反映されても max に拾われず取りこぼす。
             if s.running:
                 if s.spl_max is None or val_now > s.spl_max:
@@ -383,10 +447,11 @@ class AudioEngine:
                     s.spl_min = val_now
                     s.spl_min_t = now
 
-            if s.running and (now - s._last_hist_t) >= 1.0 / UPDATE_HZ:
+            hist_dt = 1.0 / s.rates["graph"]
+            if s.running and (now - s._last_hist_t) >= hist_dt:
                 val = s.nf_frozen_val if s.nf_frozen else s.current_spl
                 s.history.append((now, val))
-                s._last_hist_t = now
+                s._last_hist_t = _tick_time(s._last_hist_t, now, hist_dt)
                 s.spl_sum   += val
                 s.spl_count += 1
 
@@ -452,6 +517,25 @@ def load_calibrations():
     }
 
 
+def load_rates():
+    """settings.json の更新頻度を読む。無い・壊れている・選択肢に無い値は既定値にする。"""
+    rates = default_rates()
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            saved = json.load(f)["rates"]
+        for key in rates:
+            if saved.get(key) in RATE_OPTIONS:
+                rates[key] = float(saved[key])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return rates
+
+
+def save_rates(rates):
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({"rates": rates}, f, ensure_ascii=False, indent=2)
+
+
 # ─────────────────────────────────────────────────────────────
 #  Drawing helpers
 # ─────────────────────────────────────────────────────────────
@@ -493,13 +577,24 @@ def db_color_smooth(db):
     return pts[-1][1]
 
 
-def noise_label(db, mode="adult"):
-    """Return (label, icon_filename) for the given dB SPL and display mode."""
-    for entry in NOISE_LABELS:
-        if db < entry[0]:
-            break
-    else:
-        entry = NOISE_LABELS[-1]
+def noise_level_index(db, prev):
+    """Return the NOISE_LABELS index for db, given the previously shown index.
+
+    上の段へは境界に達したらすぐ切り替え、下の段へは境界を LABEL_HYST_DB 下回って
+    から戻す（境界付近でアイコンがちらつくのを防ぐ）。
+    """
+    last = len(NOISE_LABELS) - 1
+    idx  = prev
+    while idx < last and db >= NOISE_LABELS[idx][0]:
+        idx += 1
+    while idx > 0 and db < NOISE_LABELS[idx - 1][0] - LABEL_HYST_DB:
+        idx -= 1
+    return idx
+
+
+def noise_label(idx, mode="adult"):
+    """Return (label, icon_filename) for the given NOISE_LABELS index and display mode."""
+    entry = NOISE_LABELS[idx]
     if mode == "kids":
         return entry[3], entry[4]
     return entry[1], entry[2]
@@ -977,7 +1072,7 @@ def _draw_level_group(surf, cx, top_h, icon_file, text, color, icon_h, cap_w, lb
     surf.blit(lbl_surf, lbl_surf.get_rect(centerx=cx, top=gy))
 
 
-def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl):
+def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl, marker_spl):
     """はしご型たとえメーター（大人・子どもモード）。
 
     NOISE_LABELS 全6段の小アイコンを dB リニア軸上に縦積みし、現在レベルの
@@ -1009,12 +1104,10 @@ def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl):
     # rung icons + boundary ticks（1.5倍サイズ、間隔は詰める）
     f_tick  = _get_sysf(max(16, int(h * 0.0675)))
     base_ih = max(22, int(h * 0.1125))
-    matched = False
     lo = DB_MIN
-    for entry in NOISE_LABELS:
+    for i, entry in enumerate(NOISE_LABELS):
         hi = min(entry[0], DB_MAX)
-        active  = (not matched) and (spl < entry[0] or entry is NOISE_LABELS[-1])
-        matched = matched or active
+        active = (i == state.label_idx)
 
         color = db_color_smooth(spl) if active else (150, 150, 150)
         if active and state.nf_frozen:
@@ -1077,8 +1170,16 @@ def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl):
             surf.blit(vs, nrect)
             pygame.draw.line(surf, col, (rx + 3, yv), (lad_x, yv), 1)
 
-    # current-level marker: smoothed at render rate (30 fps)
-    state.ladder_pos += (spl - state.ladder_pos) * 0.15
+    # Move upward at a bounded speed to avoid snapping on large level changes.
+    marker_delta = marker_spl - state.ladder_pos
+    if marker_delta > 0:
+        now = time.monotonic()
+        dt = min(now - state._ladder_update_t, 1.0 / 30.0)
+        state._ladder_update_t = now
+        state.ladder_pos += min(marker_delta, LADDER_RISE_DB_PER_SEC * dt)
+    else:
+        state._ladder_update_t = time.monotonic()
+        state.ladder_pos += marker_delta * LADDER_FALL_SMOOTH
     my  = ty(state.ladder_pos)
     mcol = (255, 250, 200)
     if state.nf_frozen:
@@ -1162,7 +1263,7 @@ def draw_audience(surf, state: State, fonts):
                           num_y + num_surf.get_height() - unit_surf.get_height()))
 
     # ── Right column: noise-level display (mode-dependent) ───
-    lbl_text, lbl_icon = noise_label(spl, state.aud_mode)
+    lbl_text, lbl_icon = noise_label(state.label_idx, state.aud_mode)
     lbl_color = db_color_smooth(spl)
     if state.nf_frozen:
         lbl_color = tuple(max(0, c - 80) for c in lbl_color)
@@ -1170,7 +1271,7 @@ def draw_audience(surf, state: State, fonts):
     if kids:
         # 右=ウィンドウ縦いっぱいのはしごメーター（最大/最小統合）、その左=大型アクティブアイコン
         ladder_rect = pygame.Rect(content_r + 4, 8, lad_col_w - 12, H - 16)
-        draw_noise_ladder(surf, state, ladder_rect, spl)
+        draw_noise_ladder(surf, state, ladder_rect, spl, state.ladder_spl)
 
         big_cx = content_r - icon_zone_w // 2
         _draw_level_group(surf, big_cx, top_h, lbl_icon, lbl_text, lbl_color,
@@ -1219,6 +1320,11 @@ def draw_audience(surf, state: State, fonts):
 def handle_key(event, state: State, audio: AudioEngine):
     key = event.key
     scr = state.screen
+
+    # 設定パネルを開いている間の Esc は終了ではなくパネルを閉じる
+    if key == pygame.K_ESCAPE and scr == "main" and state.show_rates:
+        state.show_rates = False
+        return True
 
     # ── Global keys ──────────────────────────────────────────
     # 名前入力中は Q を文字として、Esc を「戻る」として扱う
@@ -1473,7 +1579,39 @@ def handle_key(event, state: State, audio: AudioEngine):
         elif key == pygame.K_TAB:
             state.show_overlay = not state.show_overlay
 
+        elif key == pygame.K_u:
+            state.show_rates = not state.show_rates
+
+        elif state.show_rates:
+            if key == pygame.K_UP:
+                state.rate_cursor = (state.rate_cursor - 1) % len(RATE_ROWS)
+            elif key == pygame.K_DOWN:
+                state.rate_cursor = (state.rate_cursor + 1) % len(RATE_ROWS)
+            elif key in (pygame.K_RIGHT, pygame.K_LEFT):
+                _step_rate(state, 1 if key == pygame.K_RIGHT else -1)
+            elif key == pygame.K_BACKSPACE:
+                _set_rates(state, default_rates())
+
     return True
+
+
+def _set_rates(state: State, rates):
+    """更新頻度を反映して保存する。"""
+    state.rates = rates
+    try:
+        save_rates(rates)
+    except OSError as e:
+        state.status_msg = f"更新頻度を保存できません: {e}"
+    else:
+        state.status_msg = ""
+
+
+def _step_rate(state: State, step: int):
+    """選択中の項目を RATE_OPTIONS の隣の値に変える。"""
+    key = RATE_ROWS[state.rate_cursor][0]
+    i = RATE_OPTIONS.index(state.rates[key]) + step
+    if 0 <= i < len(RATE_OPTIONS):
+        _set_rates(state, dict(state.rates, **{key: RATE_OPTIONS[i]}))
 
 
 def _reset_calib(state: State):
@@ -1640,6 +1778,7 @@ def main():
     # 校正ファイルを先に読み、デバイス選択の決定後に startup / calib_step1 へ進む。
     # 音声はデバイス確定時に開始する（校正画面のライブ入力表示に使う）。
     state.calibrations = load_calibrations()
+    state.rates = load_rates()
     state.devices = list_input_devices()
     _set_dev_cursor(state, default_device_pos(state.devices))
     state.screen  = "device_select"
@@ -1660,6 +1799,8 @@ def main():
                     break
             if event.type == pygame.MOUSEBUTTONDOWN and state.screen == "device_select":
                 _handle_device_click(event, state, screen.get_size())
+            elif event.type == pygame.MOUSEBUTTONDOWN and state.screen == "main" and state.show_rates:
+                _handle_rates_click(event, state, screen.get_size())
 
         if not running:
             break
@@ -1670,6 +1811,8 @@ def main():
                 draw_audience(screen, state, fonts)
                 if state.show_overlay:
                     _draw_overlay(screen, state, fonts)
+                if state.show_rates:
+                    _draw_rates_panel(screen, state, fonts)
             else:
                 draw_operator(screen, state, fonts)
 
@@ -1693,6 +1836,67 @@ def _handle_device_click(event, state: State, size):
             if _dev_row_rect(vi, W).collidepoint(event.pos):
                 _set_dev_cursor(state, first + vi)
                 break
+
+
+RATES_W, RATES_ROW_H = 440, 28
+
+
+def _rates_layout(H: int):
+    """更新頻度パネルの (外枠, [(行, ◀, ▶), ...])。グラフ左下の古い側に重ね、数字とメーターを隠さない。"""
+    h = 40 + len(RATE_ROWS) * RATES_ROW_H + 56
+    panel = pygame.Rect(16, H - h - 12, RATES_W, h)
+    rows = []
+    for i in range(len(RATE_ROWS)):
+        row = pygame.Rect(panel.left + 8, panel.top + 38 + i * RATES_ROW_H,
+                          panel.width - 16, RATES_ROW_H - 2)
+        rows.append((row, pygame.Rect(row.right - 138, row.top, 30, row.height),
+                     pygame.Rect(row.right - 34, row.top, 30, row.height)))
+    return panel, rows
+
+
+def _draw_rates_panel(surf, state: State, fonts):
+    """更新頻度の設定パネル（U で開閉）。計測画面に重ね、変更の効果をその場で確認できる。"""
+    f = fonts["small"]
+    panel, rows = _rates_layout(surf.get_height())
+    bg = pygame.Surface(panel.size, pygame.SRCALPHA)
+    bg.fill((10, 10, 10, 235))
+    surf.blit(bg, panel)
+    pygame.draw.rect(surf, (90, 90, 90), panel, 1)
+    draw_text(surf, "更新頻度（大きいほど速い）", f, C_ACCENT, panel.left + 14, panel.top + 10)
+
+    for i, ((key, label, default), (row, left, right)) in enumerate(zip(RATE_ROWS, rows)):
+        sel = (i == state.rate_cursor)
+        fg  = C_ACCENT if sel else C_TEXT
+        hz  = state.rates[key]
+        if sel:
+            pygame.draw.rect(surf, (34, 34, 34), row, border_radius=4)
+            pygame.draw.rect(surf, C_ACCENT, row, 1, border_radius=4)
+        draw_text(surf, label, f, fg, row.left + 10, row.centery, anchor="midleft")
+        if hz != default:
+            draw_text(surf, f"既定 {default:g}", f, C_DIM, left.left - 6, row.centery, anchor="midright")
+        draw_text(surf, "◀", f, fg if hz > RATE_OPTIONS[0] else (60, 60, 60), *left.center, anchor="center")
+        draw_text(surf, "▶", f, fg if hz < RATE_OPTIONS[-1] else (60, 60, 60), *right.center, anchor="center")
+        draw_text(surf, f"{hz:g} Hz", f, fg, (left.right + right.left) // 2, row.centery, anchor="center")
+
+    y = rows[-1][0].bottom + 8
+    draw_text(surf, "[↑↓] 項目  [←→ / クリック] 変更  [Backspace] すべて既定値", f, C_DIM, panel.left + 14, y)
+    if state.status_msg:
+        draw_text(surf, state.status_msg, f, C_WARN, panel.left + 14, y + 20)
+    else:
+        draw_text(surf, "[U / Esc] 閉じる（変更は自動で保存）", f, C_DIM, panel.left + 14, y + 20)
+
+
+def _handle_rates_click(event, state: State, size):
+    if event.button != 1:
+        return
+    for i, (row, left, right) in enumerate(_rates_layout(size[1])[1]):
+        if row.collidepoint(event.pos):
+            state.rate_cursor = i
+            if left.collidepoint(event.pos):
+                _step_rate(state, -1)
+            elif right.collidepoint(event.pos):
+                _step_rate(state, 1)
+            return
 
 
 def _draw_overlay(surf, state: State, fonts):
@@ -1728,7 +1932,7 @@ def _draw_overlay(surf, state: State, fonts):
         ("",                                      (0, 0, 0)),
         ("[SPACE] 開始/停止  [N] 暗騒音測定",      (100, 100, 100)),
         ("[F] フルスクリーン  [Tab] この画面",      (100, 100, 100)),
-        ("[M] 表示モード切替",                     (100, 100, 100)),
+        ("[M] 表示モード切替  [U] 更新頻度",        (100, 100, 100)),
     ]
     if state.calib:
         c = state.calib
