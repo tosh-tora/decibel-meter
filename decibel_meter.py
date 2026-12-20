@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import pygame
+from pygame._sdl2.video import Window
 
 # sounddevice は import 時に PortAudio を初期化し、この変数が立っていないと
 # ASIO 対応版 DLL を読まない（ASIO デバイスが一覧に出なくなる）。import より前に置くこと。
@@ -195,6 +196,7 @@ class State:
         self.ladder_pos     = 0.0      # smoothed marker dB on the noise ladder (render thread only)
         self._ladder_update_t = time.monotonic()
         self.fullscreen     = False
+        self.window         = None   # 全画面切替用の Window。イベントから参照されるので終了まで保持する
         self.rates          = default_rates()   # 更新頻度 Hz（RATE_ROWS のキー）
         self.show_rates     = False    # U: 更新頻度の設定パネル
         self.rate_cursor    = 0
@@ -1583,8 +1585,7 @@ def handle_key(event, state: State, audio: AudioEngine):
             _reset_calib(state)
 
         elif key == pygame.K_f:
-            pygame.display.toggle_fullscreen()
-            state.fullscreen = not state.fullscreen
+            _toggle_fullscreen(state)
 
         elif key == pygame.K_m:
             state.aud_mode = "adult" if state.aud_mode == "kids" else "kids"
@@ -1744,6 +1745,18 @@ def _start_nf_measure(state: State):
 # ─────────────────────────────────────────────────────────────
 #  Main
 # ─────────────────────────────────────────────────────────────
+def _toggle_fullscreen(state: State):
+    """タイトルバーのない全画面表示を切り替える。
+
+    pygame.display.toggle_fullscreen() は画面の解像度を変えたり、最大化中に最小化したりする。
+    SDL のデスクトップ全画面なら解像度はそのままで、解除時に元のサイズ・位置・最大化状態へ戻る。"""
+    if state.fullscreen:
+        state.window.set_windowed()
+    else:
+        state.window.set_fullscreen(True)   # True = デスクトップ解像度のまま
+    state.fullscreen = not state.fullscreen
+
+
 def _enable_dpi_awareness():
     """Windows の表示スケール（125%/150% など）で、DPI 非対応アプリとして
     低解像度で描画→拡大表示されるのを防ぐ。pygame.init() より前に呼ぶ。
@@ -1786,6 +1799,7 @@ def main():
 
     # ── State & Audio ─────────────────────────────────────────
     state = State()
+    state.window = Window.from_display_module()
     audio = AudioEngine(state)
 
     # 校正ファイルを先に読み、デバイス選択の決定後に startup / calib_step1 へ進む。
