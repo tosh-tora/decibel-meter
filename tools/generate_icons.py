@@ -3,7 +3,7 @@
 
 128×128 の透過 PNG を白一色で描く（jet.png のみ横長。理由は jet() を参照）。白で描くことで decibel_meter.py 側の
 BLEND_RGBA_MULT ティントがそのまま表示色になる。
-一部のアイコン（セミ・ショベルカー・耳打ち・救急車）は tools/*_src.png の下絵
+一部のアイコン（セミ・ショベルカー・耳打ち）は tools/*_src.png の下絵
 （白地に黒のシルエット）を白抜きにして作る。絵を変えるときは下絵を差し替えて再実行する。
 
 実行:  python tools/generate_icons.py
@@ -21,21 +21,6 @@ ICON_DIR = Path(__file__).parent.parent / "icons"
 
 def new_surf():
     return pygame.Surface((SIZE, SIZE), pygame.SRCALPHA)
-
-
-def residential():
-    """家 + 月（深夜の住宅地）"""
-    s = new_surf()
-    # 月（三日月: 白円から透明円をくり抜く）
-    moon = pygame.Surface((48, 48), pygame.SRCALPHA)
-    pygame.draw.circle(moon, W, (24, 24), 18)
-    pygame.draw.circle(moon, (0, 0, 0, 0), (34, 18), 15)
-    s.blit(moon, (76, 4))
-    # 家
-    pygame.draw.polygon(s, W, [(14, 66), (52, 34), (90, 66)])          # 屋根
-    pygame.draw.rect(s, W, pygame.Rect(24, 66, 56, 52))                # 本体
-    pygame.draw.rect(s, (0, 0, 0, 0), pygame.Rect(42, 84, 20, 34))    # ドア
-    return s
 
 
 def library():
@@ -125,35 +110,12 @@ def construction():
     return _fit(_from_src(CONSTRUCTION_SRC))
 
 
-def horn():
-    """車 + 音波（自動車のクラクション）"""
-    s = new_surf()
-    pygame.draw.rect(s, W, pygame.Rect(8, 66, 84, 28), border_radius=8)   # 車体
-    pygame.draw.polygon(s, W, [(22, 66), (34, 46), (66, 46), (76, 66)])   # キャビン
-    pygame.draw.circle(s, W, (28, 96), 12)                                # 車輪
-    pygame.draw.circle(s, W, (72, 96), 12)
-    pygame.draw.circle(s, (0, 0, 0, 0), (28, 96), 5)
-    pygame.draw.circle(s, (0, 0, 0, 0), (72, 96), 5)
-    for r in (12, 22, 32):                                                # 音波
-        pygame.draw.arc(s, W, pygame.Rect(92 - r, 58 - r, r * 2, r * 2),
-                        -math.pi / 4, math.pi / 4, 5)
-    return s
-
-
 WHISPER_SRC = Path(__file__).parent / "whisper_src.png"   # 耳打ちの下絵（白地に黒のシルエット）
 
 
 def whisper():
     """耳打ちする人と聞く人（ひそひそ話）。下絵にある声の三本線は小さい塊として取り除く"""
     return _fit(_from_src(WHISPER_SRC, min_area=2000))
-
-
-AMBULANCE_SRC = Path(__file__).parent / "ambulance_src.png"   # 救急車の下絵（白地に黒のシルエット）
-
-
-def ambulance():
-    """救急車 + 回転灯の光 + サイレン音波（下絵のシルエットを白抜きにしたもの）"""
-    return _fit(_from_src(AMBULANCE_SRC))
 
 
 SS = 4   # jet() は 4 倍の解像度で描いて縮小する（斜めの輪郭をなめらかにするため）
@@ -253,14 +215,11 @@ def jet():
 
 
 ICONS = {
-    "residential.png":  residential,
     "library.png":      library,
     "conversation.png": conversation,
     "cicada.png":       cicada,
     "construction.png": construction,
-    "horn.png":         horn,
     "whisper.png":      whisper,
-    "ambulance.png":    ambulance,
     "jet.png":          jet,
 }
 
