@@ -539,6 +539,7 @@ def save_rates(rates):
 # ─────────────────────────────────────────────────────────────
 #  Drawing helpers
 # ─────────────────────────────────────────────────────────────
+SIZE_CACHE_MAX = 64      # フォント / アイコンのキャッシュ件数の上限（超えたら _render で空にする）
 _FONT_CACHE: dict = {}
 _FONT_NAMES = "meiryo,yu gothic,ms gothic,segoe ui,arial"
 
@@ -1785,6 +1786,70 @@ def _enable_dpi_awareness():
         pass
 
 
+def _render(screen, state: State, fonts):
+    """現在の画面を1フレーム描いて表示する。"""
+    # ウィンドウサイズごとに増えるので、リサイズを繰り返しても溜まり続けないようにする
+    for cache in (_FONT_CACHE, _ICON_CACHE):
+        if len(cache) > SIZE_CACHE_MAX:
+            cache.clear()
+
+    with state.lock:
+        if state.screen == "main":
+            draw_audience(screen, state, fonts)
+            if state.show_overlay:
+                _draw_overlay(screen, state, fonts)
+            if state.show_rates:
+                _draw_rates_panel(screen, state, fonts)
+        else:
+            draw_operator(screen, state, fonts)
+
+    pygame.display.flip()
+
+
+def _install_resize_redraw(redraw):
+    """ウィンドウサイズが変わった時点で redraw() を呼ぶようにし、解除用の関数を返す。
+
+    ウィンドウの端をドラッグしている間は pygame.event.get() が戻らず、メインループは描画できない。
+    その間 Windows は前の画面の左上を等倍のまま残すので、縮小すると大きな数字だけが見えてしまう。
+    pygame には通知を受ける API がないため、SDL の SDL_AddEventWatch を直接使う。
+    使えない環境では何もしない（メインループの描画だけになる）。"""
+    if os.name != "nt":
+        return lambda: None
+
+    import ctypes
+    SDL_WINDOWEVENT = 0x200
+    SDL_WINDOWEVENT_SIZE_CHANGED = 6
+
+    class WindowEvent(ctypes.Structure):     # SDL_WindowEvent の先頭部分
+        _fields_ = [("type", ctypes.c_uint32), ("timestamp", ctypes.c_uint32),
+                    ("windowID", ctypes.c_uint32), ("event", ctypes.c_uint8)]
+
+    drawing = False
+
+    @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(WindowEvent))
+    def on_event(_userdata, ev):
+        nonlocal drawing
+        if (ev.contents.type == SDL_WINDOWEVENT
+                and ev.contents.event == SDL_WINDOWEVENT_SIZE_CHANGED and not drawing):
+            drawing = True
+            try:
+                redraw()
+            finally:
+                drawing = False
+        return 0
+
+    try:
+        # pygame が読み込み済みの SDL2.dll と同じものを使う
+        sdl = ctypes.CDLL(str(Path(pygame.__file__).parent / "SDL2.dll"))
+        for fn in (sdl.SDL_AddEventWatch, sdl.SDL_DelEventWatch):
+            fn.argtypes = [type(on_event), ctypes.c_void_p]
+            fn.restype  = None
+        sdl.SDL_AddEventWatch(on_event, None)
+    except (OSError, AttributeError):
+        return lambda: None
+    return lambda: sdl.SDL_DelEventWatch(on_event, None)
+
+
 def main():
     _enable_dpi_awareness()
     pygame.init()
@@ -1821,6 +1886,8 @@ def main():
     _set_dev_cursor(state, default_device_pos(state.devices))
     state.screen  = "device_select"
 
+    remove_resize_redraw = _install_resize_redraw(lambda: _render(screen, state, fonts))
+
     # ── Main loop ─────────────────────────────────────────────
     clock = pygame.time.Clock()
     running = True
@@ -1843,21 +1910,11 @@ def main():
         if not running:
             break
 
-        # Render
-        with state.lock:
-            if state.screen == "main":
-                draw_audience(screen, state, fonts)
-                if state.show_overlay:
-                    _draw_overlay(screen, state, fonts)
-                if state.show_rates:
-                    _draw_rates_panel(screen, state, fonts)
-            else:
-                draw_operator(screen, state, fonts)
-
-        pygame.display.flip()
+        _render(screen, state, fonts)
         clock.tick(30)
 
     # Cleanup
+    remove_resize_redraw()
     audio.stop()
     pygame.quit()
 
