@@ -197,6 +197,7 @@ class State:
         self._ladder_update_t = time.monotonic()
         self.fullscreen     = False
         self.window         = None   # 全画面切替用の Window。イベントから参照されるので終了まで保持する
+        self.normal_rect    = None   # 最大化中に全画面にしたときの「元に戻す」位置（_window_normal_rect の値）
         self.rates          = default_rates()   # 更新頻度 Hz（RATE_ROWS のキー）
         self.show_rates     = False    # U: 更新頻度の設定パネル
         self.rate_cursor    = 0
@@ -1757,14 +1758,46 @@ def _start_nf_measure(state: State):
 # ─────────────────────────────────────────────────────────────
 #  Main
 # ─────────────────────────────────────────────────────────────
+def _window_normal_rect(rect=None):
+    """最大化を「元に戻す」ときの位置 (left, top, right, bottom) を返す。rect を渡すとその値に書き換える。
+
+    最大化中だけを対象とし、それ以外（通常・スナップ中、Windows 以外、取得失敗）は何もせず None。"""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                    ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                    ("rcNormalPosition", wintypes.RECT)]
+
+    user32 = ctypes.windll.user32
+    hwnd = wintypes.HWND(pygame.display.get_wm_info()["window"])
+    wp = WINDOWPLACEMENT(length=ctypes.sizeof(WINDOWPLACEMENT))
+    SW_SHOWMAXIMIZED = 3
+    if not user32.GetWindowPlacement(hwnd, ctypes.byref(wp)) or wp.showCmd != SW_SHOWMAXIMIZED:
+        return None
+    if rect is not None:
+        wp.rcNormalPosition = wintypes.RECT(*rect)
+        user32.SetWindowPlacement(hwnd, ctypes.byref(wp))
+    rc = wp.rcNormalPosition
+    return rc.left, rc.top, rc.right, rc.bottom
+
+
 def _toggle_fullscreen(state: State):
     """タイトルバーのない全画面表示を切り替える。
 
     pygame.display.toggle_fullscreen() は画面の解像度を変えたり、最大化中に最小化したりする。
-    SDL のデスクトップ全画面なら解像度はそのままで、解除時に元のサイズ・位置・最大化状態へ戻る。"""
+    SDL のデスクトップ全画面なら解像度はそのままで、解除時に元のサイズ・位置・最大化状態へ戻る。
+    ただし最大化中に全画面にすると、SDL が Windows の「元に戻す」位置を画面全体で上書きし、
+    解除後に「元に戻す」を押しても元のサイズにならない。そのため位置を控えておき、解除後に書き戻す。"""
     if state.fullscreen:
         state.window.set_windowed()
+        if state.normal_rect:
+            _window_normal_rect(state.normal_rect)
     else:
+        state.normal_rect = _window_normal_rect()
         state.window.set_fullscreen(True)   # True = デスクトップ解像度のまま
     state.fullscreen = not state.fullscreen
 
