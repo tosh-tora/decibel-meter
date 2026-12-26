@@ -15,7 +15,7 @@ python decibel_meter.py
 ## アーキテクチャ
 
 シングルウィンドウ（1280×800、リサイズ可）。Windows では `pygame.init()` 前に `_enable_dpi_awareness()` で DPI 対応を宣言し、表示スケール（125%/150% 等）による低解像度描画→拡大表示を防ぐ（最大化時も実ピクセルで描画）。  
-全画面（main 画面の `F`）は `_toggle_fullscreen()` が SDL の `Window.set_fullscreen(True)` / `set_windowed()` で切り替える。`pygame.display.toggle_fullscreen()` は解像度を変えたり最大化中に最小化したりするので使わない。`Window` は `State.window` に終了まで保持する（都度作って破棄すると、次のイベント取得でクラッシュする）。  
+全画面（main 画面の `F`）は `_toggle_fullscreen()` が SDL の `Window.set_fullscreen(True)` / `set_windowed()` で切り替える。`pygame.display.toggle_fullscreen()` は解像度を変えたり最大化中に最小化したりするので使わない。最大化中に全画面にすると SDL が Windows の「元に戻す」位置を画面全体で上書きするため、直前の位置を `State.normal_rect` に控え、解除後に `_window_normal_rect()` で書き戻す。`Window` は `State.window` に終了まで保持する（都度作って破棄すると、次のイベント取得でクラッシュする）。  
 `State` オブジェクトを `AudioEngine`（バックグラウンドスレッド）と描画ループ（メインスレッド）が `state.lock` で共有する。
 
 ```
