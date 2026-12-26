@@ -109,15 +109,15 @@ DB_GRADIENT = [
     (120, (255,  85,  85)),   # bright red
 ]
 
-GRID_DBS   = [30, 50, 70, 90, 110, 130]
-DB_MIN, DB_MAX = 20, 130
+DB_MIN, DB_MAX = 30, 120        # グラフ・はしごメーター共通の表示範囲（issue #32）
+GRID_DBS   = list(range(DB_MIN, DB_MAX + 1, 10))
 
 ICON_DIR = Path(__file__).parent / "icons"
 
 NOISE_LABELS = [
     # (上限dB, 大人ラベル, 大人アイコン, 子どもラベル, 子どもアイコン)
-    # 境界は GRID_DBS と同じ 20 dB 刻み（issue #22）。大人・子どもで同じカテゴリ
-    (30,  "ひそひそ声",   "whisper.png",      "ひそひそごえ",   "whisper.png"),
+    # 境界は 40/50/70/90/110 dB（issue #22, #32）。大人・子どもで同じカテゴリ
+    (40,  "ひそひそ声",   "whisper.png",      "ひそひそごえ",   "whisper.png"),
     (50,  "静かな部屋",   "library.png",      "しずかなおへや", "library.png"),
     (70,  "話し声",       "conversation.png", "はなしごえ",     "conversation.png"),
     (90,  "セミの鳴き声", "cicada.png",       "せみのなきごえ", "cicada.png"),
@@ -648,11 +648,14 @@ def draw_graph(surf, history, area: pygame.Rect, font_s):
     if gW <= 0 or gH <= 0:      # 極端に小さいウィンドウ
         return
 
-    # y-axis grid & labels
-    for g in GRID_DBS:
+    # y-axis grid & labels（縦が狭くて数字が重なるときは数字だけ間引く）
+    row_h  = gH * (GRID_DBS[1] - GRID_DBS[0]) / (DB_MAX - DB_MIN)
+    lbl_ev = max(1, math.ceil(font_s.get_height() / row_h))
+    for i, g in enumerate(GRID_DBS):
         y = gy + gH - int((g - DB_MIN) / (DB_MAX - DB_MIN) * gH)
         pygame.draw.line(surf, (38, 38, 38), (gx, y), (gx + gW, y))
-        draw_text(surf, str(g), font_s, (100, 100, 100), gx - 4, y, anchor="midright")
+        if i % lbl_ev == 0:
+            draw_text(surf, str(g), font_s, (100, 100, 100), gx - 4, y, anchor="midright")
 
     if len(history) < 2:
         return
@@ -661,7 +664,9 @@ def draw_graph(surf, history, area: pygame.Rect, font_s):
     span = float(HISTORY_SEC)
 
     def tx(t):  return gx + int(gW * max(0.0, 1.0 - (now - t) / span))
-    def ty(db): return gy + gH - int((db - DB_MIN) / (DB_MAX - DB_MIN) * gH)
+    def ty(db):                 # 範囲外の値は上下端に張り付ける
+        db = max(DB_MIN, min(DB_MAX, db))
+        return gy + gH - int((db - DB_MIN) / (DB_MAX - DB_MIN) * gH)
 
     # 折れ線を切れ目マーカー（db=None、計測再開時に挿入）で区切り、
     # 計測終了→再開をまたぐ点を線でつながない
@@ -1114,8 +1119,18 @@ def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl, marker_spl):
         band.fill((255, 250, 200, 42))
         surf.blit(band, (lad_x, by0))
 
-    # rung icons + boundary ticks（1.5倍サイズ、間隔は詰める）
-    f_tick  = _get_sysf(max(16, int(h * 0.0675)))
+    # 10 dB 刻みの目盛り線 + dB 数字（アイコンに線が重ならないよう先に描く）
+    f_tick = _get_sysf(max(16, int(h * 0.0675)))
+    for g in GRID_DBS:
+        yb = ty(g)
+        pygame.draw.line(surf, (70, 70, 70), (lad_x, yb), (row_r, yb), 1)
+        tick = f_tick.render(str(g), True, (150, 150, 150))
+        ink  = tick.get_bounding_rect()  # 余白を除いた文字の範囲
+        # 両端の数字は画面外に切れないよう、文字がメーターの上下端に収まる位置へ寄せる
+        top  = max(y0 - ink.top, min(y0 + h - ink.bottom, yb - tick.get_height() // 2))
+        surf.blit(tick, tick.get_rect(topright=(x0 + w, top)))
+
+    # rung icons（1.5倍サイズ、間隔は詰める）
     base_ih = max(22, int(h * 0.1125))
     lo = DB_MIN
     for i, entry in enumerate(NOISE_LABELS):
@@ -1128,19 +1143,15 @@ def draw_noise_ladder(surf, state: State, rect: pygame.Rect, spl, marker_spl):
 
         band_px = max(1, ty(lo) - ty(hi))          # 狭い帯（10dB刻み）でアイコンが被らないようクランプ
         want_ih = int(base_ih * 1.3) if active else base_ih
-        # 幅はアイコン列の中心から左端までの 2 倍まで（右の dB 数字に被らないように）
+        # 幅は帯の内側まで。横長のアイコンは左に寄せ、右の dB 数字に触れないようにする
         icon = _get_icon(entry[4], max(10, min(want_ih, band_px - 4)),
-                         max_w=2 * (icx - lad_x))
+                         max_w=band_w - 4)
         if icon:
             tinted = icon.copy()
             tinted.fill((*color, 255), special_flags=pygame.BLEND_RGBA_MULT)
-            surf.blit(tinted, tinted.get_rect(center=(icx, (ty(lo) + ty(hi)) // 2)))
-
-        if entry[0] < DB_MAX:            # boundary tick + dB number (大人向け)
-            yb = ty(entry[0])
-            pygame.draw.line(surf, (70, 70, 70), (lad_x, yb), (row_r, yb), 1)
-            tick = f_tick.render(str(entry[0]), True, (150, 150, 150))
-            surf.blit(tick, tick.get_rect(midright=(x0 + w, yb)))
+            irect  = tinted.get_rect(center=(icx, (ty(lo) + ty(hi)) // 2))
+            irect.right = min(irect.right, row_r - 2)
+            surf.blit(tinted, irect)
         lo = hi
 
     # 最大 / 最小: レンジ帯の上下端にキャップ線 + 左列に数値のみ表示
